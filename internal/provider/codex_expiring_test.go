@@ -1,9 +1,12 @@
 package provider
 
 import (
+	"bytes"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -558,5 +561,60 @@ func TestCodexResetsUntilUnread(t *testing.T) {
 	}
 	if r := codexResets(withResetDetailsWait(t.Context(), 10*time.Second), slow.URL, "tok", "", 1); r.Until == nil || r.untilUnread {
 		t.Fatalf("the background look: %+v", r)
+	}
+}
+
+// An expired access-token-only account (or any lapsed Codex account) cannot be
+// renewed by magpie, so SpendExpiringCodexResets skips it instead of logging an
+// error on every 30-minute pass; once re-imported with a fresh token it is
+// looked at again.
+func TestSpendExpiringCodexResetsSkipsLapsedAccessOnly(t *testing.T) {
+	_, refreshes, reads := codexExpiredFakes(t, func(string) (int, string) { return 0, "" }, false)
+	oldNext, oldUntil := expiring.next, expiring.until
+	expiring.next, expiring.until = map[string]time.Time{}, map[string]time.Time{}
+	t.Cleanup(func() { expiring.next, expiring.until = oldNext, oldUntil })
+
+	if err := SetLoginAccessOnly("codex", "me@example.com", true); err != nil {
+		t.Fatal(err)
+	}
+	setSavedAccess(t, "me@example.com", fakeJWT(map[string]any{"exp": float64(time.Now().Add(-time.Minute).Unix())}))
+	loginsSeenAt.Store(0)
+	if err := SetCodexAutoReset("me@example.com", true); err != nil {
+		t.Fatal(err)
+	}
+
+	var logs bytes.Buffer
+	oldOut := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(oldOut) })
+
+	for range 2 {
+		expiring.Lock()
+		delete(expiring.next, "me@example.com")
+		expiring.Unlock()
+		SpendExpiringCodexResets(t.Context())
+	}
+	if strings.Contains(logs.String(), "codex reset about to run out") {
+		t.Fatalf("expired access-token-only account spammed logs: %q", logs.String())
+	}
+	expiring.Lock()
+	_, scheduled := expiring.next["me@example.com"]
+	expiring.Unlock()
+	if scheduled {
+		t.Fatal("expired access-token-only account was scheduled for retry")
+	}
+	if got := refreshes(); len(got) != 0 {
+		t.Fatalf("refreshed %q", got)
+	}
+	if got := reads(); len(got) != 0 {
+		t.Fatalf("read usage %v", got)
+	}
+
+	// Re-imported with a fresh access token: looked at again on the next pass.
+	setSavedAccess(t, "me@example.com", fakeJWT(map[string]any{"exp": float64(time.Now().Add(time.Hour).Unix())}))
+	loginsSeenAt.Store(0)
+	SpendExpiringCodexResets(t.Context())
+	if got := reads(); len(got) == 0 {
+		t.Fatal("freshly re-imported access-token-only account was not looked at")
 	}
 }

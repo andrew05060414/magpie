@@ -281,12 +281,29 @@ func SpendExpiringCodexResets(ctx context.Context) {
 	if leftAlone("codex") {
 		return // switched off or removed: its allowance isn't read nor a reset spent (#2226)
 	}
-	for _, user := range settings.Load().CodexAutoReset {
+	users := settings.Load().CodexAutoReset
+	if len(users) == 0 {
+		return
+	}
+	lapsed := map[string]bool{}
+	usable := map[string]bool{}
+	for _, l := range Logins("codex") {
+		k := strings.ToLower(l.User)
+		if l.Lapsed != "" {
+			lapsed[k] = true
+		} else {
+			usable[k] = true
+		}
+	}
+	for _, user := range users {
 		if ctx.Err() != nil {
 			return
 		}
 		if _, expiring := CodexAutoResetWhen(user); !expiring {
 			continue // kept to its week used up (#2078)
+		}
+		if k := strings.ToLower(user); lapsed[k] && !usable[k] {
+			continue // sign-in lapsed (e.g. expired access-token-only): wait until imported or signed in again
 		}
 		ctx := withResetDetailsWait(ctx, expiringResetDetailsWait)
 		var who string
