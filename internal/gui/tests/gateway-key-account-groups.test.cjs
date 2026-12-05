@@ -69,8 +69,33 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await group("g1").getByRole("button", { name: w.accounts, exact: true }).click();
         await menu.waitFor();
         assert.equal((await menu.locator(".pm-head").textContent()).trim(), w.accounts);
-        await menu.locator(".pm-item", { hasText: "spare@example.com" }).click();
-        await menu.locator(".pm-item", { hasText: "k-1a2b3c" }).click();
+        // every row renders a visible checkbox affordance before and after toggling (#9056)
+        const spare = menu.locator(".pm-item", { hasText: "spare@example.com" });
+        const keyRow = menu.locator(".pm-item", { hasText: "k-1a2b3c" });
+        const tickStyle = (item) => item.locator(".pm-tick").evaluate((el) => {
+          const s = getComputedStyle(el);
+          return {
+            borderStyle: s.borderTopStyle,
+            borderWidth: parseFloat(s.borderTopWidth),
+            borderColor: s.borderTopColor,
+            background: s.backgroundColor,
+            hasCheck: !!el.querySelector("svg"),
+          };
+        });
+        assert.equal(await spare.getAttribute("role"), "menuitemcheckbox");
+        assert.equal(await spare.getAttribute("aria-checked"), "false");
+        const unchecked = await tickStyle(spare);
+        assert.equal(unchecked.borderStyle, "solid", "unchecked account row shows a visible checkbox border");
+        assert(unchecked.borderWidth >= 1, `expected checkbox border >= 1px, got ${unchecked.borderWidth}`);
+        assert.equal(unchecked.hasCheck, false, "unchecked row has no checkmark");
+        await spare.click();
+        assert.equal(await spare.getAttribute("aria-checked"), "true");
+        const checked = await tickStyle(spare);
+        assert.equal(checked.hasCheck, true, "checked row shows checkmark");
+        assert.notEqual(checked.background, unchecked.background, "checked checkbox fill differs from unchecked");
+        assert.equal((await tickStyle(keyRow)).borderStyle, "solid", "other unchecked rows still show checkbox border");
+        await keyRow.click();
+        assert.equal(await keyRow.getAttribute("aria-checked"), "true");
         assert.equal(sent("group-save").length, 1, "a pick was sent before the menu closed");
         await page.keyboard.press("Escape");
         await menu.waitFor({ state: "detached" });

@@ -3788,6 +3788,12 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 /* a menu of actions, where nothing is or can be ticked, keeps no room for
    a tick: its items line up with its heading */
 .proto-menu.pm-bare .pm-tick { display: none; }
+/* Account groups' "Accounts in this group" menu (#9056): every row is a
+   multi-select checkbox, so unchecked rows show an empty box rather than
+   blank space, and checked rows fill with the checkmark */
+.proto-menu.agp-menu .pm-tick { width: 14px; height: 14px; margin-top: 1px; border: 1px solid var(--faint); border-radius: 3.5px; box-sizing: border-box; }
+.proto-menu.agp-menu .pm-item:is(:hover, :focus) .pm-tick { border-color: var(--muted); }
+.proto-menu.agp-menu .pm-item.on .pm-tick { border-color: var(--fg); background: var(--fg); color: var(--card); }
 /* Settings' Sidebar pages (navpages.js): each page's row is dragged to its
    place, the grip at its end showing on the row under the pointer, as an
    iPhone's list being reordered has it; Providers is always shown */

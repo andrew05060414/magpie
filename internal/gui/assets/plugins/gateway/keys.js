@@ -634,7 +634,7 @@ async function gatewayAccountGroupsEditor() {
         openProtoMenu(pick, opts, [...g.accounts], (picked) => {
           if (picked.length === g.accounts.length && picked.every((v) => g.accounts.includes(v))) return;
           send("save", change(g.id, { accounts: picked }));
-        }, "Accounts in this group", "sess-menu", "right");
+        }, "Accounts in this group", "sess-menu agp-menu", "right");
       };
       const rm = el("button", "copy agp-remove");
       rm.type = "button";
