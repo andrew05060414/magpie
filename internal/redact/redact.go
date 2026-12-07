@@ -1982,13 +1982,31 @@ func lowerASCII(s string) string {
 	return string(b)
 }
 
+// escapeLetter says s[i] is the n, r or t of an escape for a line break or
+// a tab, an odd count of backslashes before it: no letter of a word. JSON
+// text read as it is written (a .jsonl log a tool printed, a JSON file in
+// a tool's result) has a key at a line's start right after one, and with
+// the n as a letter the key was part of a longer word and went as written.
+// After an even count the backslashes are escaped ones and the letter is a
+// name's: C:\\new in the same text.
+func escapeLetter(s string, i int) bool {
+	if s[i] != 'n' && s[i] != 'r' && s[i] != 't' {
+		return false
+	}
+	n := 0
+	for i > n && s[i-1-n] == '\\' {
+		n++
+	}
+	return n%2 == 1
+}
+
 // takes says s[a:b] is a value r masks: nothing it may not touch beside
 // it, and its checks pass.
 func (r rule) takes(s string, a, b int, ok func(string) bool) bool {
 	if b <= a {
 		return false
 	}
-	if r.bound != "" && (a > 0 && strings.IndexByte(r.bound, s[a-1]) >= 0 || b < len(s) && strings.IndexByte(r.bound, s[b]) >= 0) {
+	if r.bound != "" && (a > 0 && strings.IndexByte(r.bound, s[a-1]) >= 0 && !escapeLetter(s, a-1) || b < len(s) && strings.IndexByte(r.bound, s[b]) >= 0) {
 		return false
 	}
 	if ok != nil && !ok(s[a:b]) {
