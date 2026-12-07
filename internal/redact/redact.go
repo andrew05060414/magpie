@@ -177,8 +177,34 @@ const (
 	digits  = "0123456789"
 )
 
+// keyLineBreaks is a pattern for what stands between two lines of a private
+// key, a blank line among them: line breaks, each as it is, as JSON text
+// has it (\n) or as unescapedView leaves that (\ and a line break).
+const keyLineBreaks = `(?:(?:\\?[\r\n]|\\[nr])[ \t]*)+`
+
+// openKeyBody says v, a private key's BEGIN line and the lines after it, has
+// a key's worth of them: 48 characters of base64 or more past the headers.
+// The shortest whole key, an Ed25519 one, has a line of 64; a page that
+// shows a key's first line and a few characters under it has no key.
+func openKeyBody(v string) bool {
+	_, body, _ := strings.Cut(strings.TrimPrefix(v, "-----"), "-----")
+	n := 0
+	for _, line := range strings.FieldsFunc(body, func(r rune) bool { return r == '\n' || r == '\r' || r == '\\' }) {
+		if !strings.Contains(line, ":") { // a header has one, base64 none
+			n += len(strings.TrimSpace(line))
+		}
+	}
+	return n >= 48
+}
+
 var rules = append([]rule{
 	{kind: "PRIVATE_KEY", re: lazyre.New(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----[\s\S]+?-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----`), markers: []string{"PRIVATE KEY"}},
+	// a private key whose END line never came: a tool's output cut off
+	// part way through it. From the BEGIN line over the headers an old PEM
+	// or an OpenPGP export has and every whole line of base64 after them.
+	// A whole key is the rule above's, the longer of the two (apply).
+	{kind: "PRIVATE_KEY", re: lazyre.New(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----(?:` + keyLineBreaks + `[A-Za-z][A-Za-z0-9-]*:[^\r\n\\]*)*(?:` + keyLineBreaks + `[A-Za-z0-9+/]{16,}={0,2})+`),
+		markers: []string{"PRIVATE KEY"}, ok: openKeyBody},
 	{kind: "API_KEY", re: lazyre.New(`sk-(?:ant-|proj-|or-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}`), markers: []string{"sk-"}, bound: tokenCh, ok: notASlug},
 	// a gateway's or a relay's own: oc_sk_…, or_sk_… (#195)
 	{kind: "API_KEY", re: lazyre.New(`[a-z]{2,4}_sk_[A-Za-z0-9_-]{20,}`), markers: []string{"_sk_"}, bound: tokenCh, ok: secretValue},
