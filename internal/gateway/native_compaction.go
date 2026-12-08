@@ -149,7 +149,10 @@ func (s *Server) nativeCompactionFor(asked string) bool {
 // a plan weighs the keys, and a provider routed in turn would move its
 // turn along for a request that never went (every Codex turn is decided).
 func (s *Server) plannedCarrier(p provider.Provider, model string) bool {
-	cs, aside, _, barred := perKeyBarred(p, model, provider.Responses)
+	cs, aside, left, barred := perKeyBarred(p, model, provider.Responses)
+	if len(cs) == 0 && len(aside) == 0 && len(barred) == 0 && len(left) > 0 {
+		cs, aside, _, _ = perKeyBarredAs(p, model, provider.Responses, true)
+	}
 	for _, l := range [][]candidate{cs, aside, creditsHeld(barred), capHeldOnly(barred)} {
 		if slices.ContainsFunc(l, func(c candidate) bool { return s.carriesCompaction(c.p, c.model) }) {
 			return true

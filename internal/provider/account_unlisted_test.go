@@ -144,8 +144,11 @@ func TestModelUnservedMatchesUnavailableToAccount(t *testing.T) {
 		{"agy account refusal", `Antigravity (local agy CLI): agy bridge: model gemini-4-neon is unavailable to this agy account; another signed-in agy account lists it`, true},
 		{"plan refusal", `{"error":{"message":"model gemini-4-neon is unavailable for your plan"}}`, true},
 		{"temporarily unavailable", `{"error":{"message":"model gemini-4-neon is temporarily unavailable"}}`, false},
+		{"maintenance unavailable", `{"error":{"message":"model gemini-4-neon is temporarily unavailable for maintenance"}}`, false},
 		{"currently unavailable", `{"error":{"message":"model gemini-4-neon is currently unavailable, please retry"}}`, false},
 		{"region unavailable", `{"error":{"message":"model gemini-4-neon is unavailable in your region"}}`, false},
+		{"region unavailable for", `{"error":{"message":"model gemini-4-neon is unavailable for your region"}}`, false},
+		{"unauthenticated unavailable", `{"error":{"message":"model gemini-4-neon is unavailable to unauthenticated users"}}`, false},
 	} {
 		if got := ModelUnserved.MatchString(tc.body); got != tc.want {
 			t.Errorf("%s: ModelUnserved.MatchString = %v, want %v", tc.name, got, tc.want)

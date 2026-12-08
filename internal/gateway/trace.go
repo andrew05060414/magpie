@@ -701,6 +701,10 @@ type planned struct {
 	// dry: planned for a preview (PlanGroup), every pool's state left as
 	// it was
 	dry bool
+	// useUnlisted: second-pass fallback when nothing in the plan lists the
+	// model and no capable account is held/capped/barred, so AtOnce,
+	// weighing and nested group ordering run normally on unlisted accounts
+	useUnlisted bool
 }
 
 // shown is the account or key w is of as a message names it: an account

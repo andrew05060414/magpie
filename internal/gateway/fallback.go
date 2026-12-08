@@ -347,7 +347,11 @@ func perKeyOf(p provider.Provider, model string, from provider.Protocol) (out, a
 // serve the model (provider.AccountModels, #474): never tried, whatever
 // else there is — none, when every one of them is.
 func perKeyBarred(p provider.Provider, model string, from provider.Protocol) (out, aside, left, barred []candidate) {
-	out, aside, left, barred = perKeyEvery(p, model, from)
+	return perKeyBarredAs(p, model, from, false)
+}
+
+func perKeyBarredAs(p provider.Provider, model string, from provider.Protocol, useUnlisted bool) (out, aside, left, barred []candidate) {
+	out, aside, left, barred = perKeyEveryAs(p, model, from, useUnlisted)
 	out, aside = keepAtOnce(p.AtOnce(), out, aside)
 	return out, aside, left, barred
 }
@@ -445,6 +449,10 @@ func keyCandidate(p provider.Provider, k provider.KeyOn, model string, capped *c
 // model's test takes them from too (#4992); the usage and spend caps are
 // the gateway's own.
 func perKeyEvery(p provider.Provider, model string, from provider.Protocol) (out, aside, left, barred []candidate) {
+	return perKeyEveryAs(p, model, from, false)
+}
+
+func perKeyEveryAs(p provider.Provider, model string, from provider.Protocol, useUnlisted bool) (out, aside, left, barred []candidate) {
 	if _, off := provider.ModelDisabled(p.ID, model); off || provider.DisabledUnknown() {
 		return nil, nil, nil, nil // the user disabled it (#1867): never planned, a fallback no more than the model asked
 	}
@@ -467,6 +475,9 @@ func perKeyEvery(p provider.Provider, model string, from provider.Protocol) (out
 			}
 			return h != nil
 		})
+		if useUnlisted && len(on) == 0 && len(unlisted) > 0 {
+			on, unlisted = unlisted, nil
+		}
 		for _, a := range on {
 			c := accountCandidate(p, a, model, nil)
 			c.pastCap = past[a.Rank]
@@ -613,9 +624,13 @@ func (s *Server) plan(p provider.Provider, model string, from provider.Protocol)
 // Discord) less the models paused leaves out of it: its pause rules, as
 // a request to the group would have them; nil pauses none.
 func (s *Server) planPaused(p provider.Provider, model string, from provider.Protocol, paused func(provider.Group, []provider.Member) []provider.Member) ([]candidate, planned) {
-	var pl planned
+	return s.planPausedWith(p, model, from, paused, false)
+}
+
+func (s *Server) planPausedWith(p provider.Provider, model string, from provider.Protocol, paused func(provider.Group, []provider.Member) []provider.Member, useUnlisted bool) ([]candidate, planned) {
+	pl := planned{useUnlisted: useUnlisted}
 	add := func(q provider.Provider, m string, fallback bool) []candidate {
-		cs, aside, left, barred := perKeyBarred(q, m, from)
+		cs, aside, left, barred := perKeyBarredAs(q, m, from, pl.useUnlisted)
 		pl.left = append(pl.left, barredOf(barred, q, fallback, from, nil)...)
 		pl.held = append(pl.held, creditsHeld(barred)...)
 		pl.capped = append(pl.capped, capHeldOnly(barred)...)
@@ -689,8 +704,8 @@ func (s *Server) planPaused(p provider.Provider, model string, from provider.Pro
 			out[everyAt+i].everyOne = true
 		}
 	}
-	if len(out) == 0 && len(pl.unlisted) > 0 && canPromoteUnlisted(pl) {
-		out = promoteUnlisted(&pl)
+	if !useUnlisted && len(out) == 0 && len(pl.unlisted) > 0 && canPromoteUnlisted(pl) {
+		return s.planPausedWith(p, model, from, paused, true)
 	}
 	out, pl.order, pl.left, _ = standInsOut(out, pl.order, pl.left, !p.NoStandIn)
 	return restLast(out, pl)
@@ -704,21 +719,23 @@ func plainUnlisted(w Weighed) bool {
 }
 
 // canPromoteUnlisted says pl has no capable account held at a cap, out of
-// credits, barred by AccountModels, or excluded as NoStandIn, so when
-// nothing in the plan lists the model (e.g. a brand-new or custom model
-// not yet in cached account lists) pl.unlisted may be tried as a last
-// resort.
+// credits, barred by AccountModels, held by Group.Accounts/m.Account, or
+// excluded as NoStandIn, so when nothing in the plan lists the model
+// (e.g. a brand-new or custom model not yet in cached account lists)
+// pl.unlisted may be tried as a last resort.
 func canPromoteUnlisted(pl planned) bool {
 	if len(pl.capped) > 0 || len(pl.held) > 0 {
 		return false
 	}
 	return !slices.ContainsFunc(pl.left, func(w Weighed) bool {
-		return w.Capped > 0 || w.Barred || w.Held || w.StandIn
+		return !plainUnlisted(w)
 	})
 }
 
 // promoteUnlisted moves pl.unlisted into out and their rows from pl.left
 // into pl.order (with Unlisted cleared), clearing pl.unlisted/unlistedW.
+// Used when post-plan filtering (e.g. gateway key model allowlist) removes
+// all listed providers while key-allowed unlisted candidates remain.
 func promoteUnlisted(pl *planned) []candidate {
 	out := pl.unlisted
 	order := slices.Clone(pl.unlistedW)
@@ -735,6 +752,42 @@ func promoteUnlisted(pl *planned) []candidate {
 	pl.order = append(pl.order, order...)
 	pl.unlisted, pl.unlistedW = nil, nil
 	return out
+}
+
+// standInsOutOrdered is standInsOut with firstOther: in an Ordered group,
+// any NoStandIn candidate positioned after an earlier non-NoStandIn member
+// (c.place > firstOther) is still standing in for it even if that earlier
+// member produced no active candidates (e.g. all unlisted, barred or capped).
+func standInsOutOrdered(cs []candidate, order, left []Weighed, other bool, firstOther int) ([]candidate, []Weighed, []Weighed, bool) {
+	keep := cs[:0:0]
+	kept := order[:0:0]
+	for i, c := range cs {
+		if !c.p.NoStandIn {
+			other = true
+		} else if other || (firstOther > 0 && c.place > firstOther) {
+			w := order[i]
+			w.StandIn, w.Unlisted = true, true
+			left = append(left, w)
+			continue
+		}
+		keep, kept = append(keep, c), append(kept, order[i])
+	}
+	return keep, append(kept, order[len(cs):]...), left, other
+}
+
+// firstNonStandInPlace returns the 1-based place in ms of the first member
+// whose provider is not marked NoStandIn, or 0 if every member is marked.
+func firstNonStandInPlace(ms []provider.Member) int {
+	at := map[string]int{}
+	for _, m := range ms {
+		if len(m.Path) > 0 && at[m.Path[0]] == 0 {
+			at[m.Path[0]] = len(at) + 1
+		}
+		if !m.Provider.NoStandIn && len(m.Path) > 0 {
+			return at[m.Path[0]]
+		}
+	}
+	return 0
 }
 
 // standInsOut leaves out, of cs in the order planned (before a failure
@@ -832,18 +885,29 @@ func (s *Server) planGroup(g provider.Group, ms []provider.Member, from provider
 // strategy, the group's and each member's, orders from its state and
 // changes none of it (weighAs).
 func planGroupAs(g provider.Group, ms []provider.Member, from provider.Protocol, dry bool) ([]candidate, planned) {
-	pl := planned{routing: g.Routing, grouped: true, dry: dry}
+	return planGroupWith(g, ms, from, dry, false)
+}
+
+func planGroupWith(g provider.Group, ms []provider.Member, from provider.Protocol, dry, useUnlisted bool) ([]candidate, planned) {
+	pl := planned{routing: g.Routing, grouped: true, dry: dry, useUnlisted: useUnlisted}
 	var asides []candidate
 	var wAsides []Weighed
 	out := planLevel(g, ms, 0, from, &pl, &asides, &wAsides, nil)
-	if len(out) == 0 && len(asides) == 0 && len(pl.unlisted) > 0 && canPromoteUnlisted(pl) {
-		out = promoteUnlisted(&pl)
+	if !useUnlisted && len(out) == 0 && len(asides) == 0 && len(pl.unlisted) > 0 && canPromoteUnlisted(pl) {
+		return planGroupWith(g, ms, from, dry, true)
 	}
+	placed(ms, out)
+	placed(ms, asides)
+	placed(ms, pl.unlisted)
 	// a member never another's stand-in goes only where the group's
 	// first, or those before it, are so set too
+	firstOther := 0
+	if routingOf(g.Routing) == provider.Ordered {
+		firstOther = firstNonStandInPlace(ms)
+	}
 	var other bool
-	out, pl.order, pl.left, other = standInsOut(out, pl.order, pl.left, false)
-	asides, wAsides, pl.left, _ = standInsOut(asides, wAsides, pl.left, other)
+	out, pl.order, pl.left, other = standInsOutOrdered(out, pl.order, pl.left, false, firstOther)
+	asides, wAsides, pl.left, _ = standInsOutOrdered(asides, wAsides, pl.left, other, firstOther)
 	if sinks(g.Sinks(), g.Routing) {
 		out, pl.order = sinkPlanned(out, pl.order)
 	}
@@ -851,8 +915,6 @@ func planGroupAs(g provider.Group, ms []provider.Member, from provider.Protocol,
 	if len(out) == 0 {
 		return nil, pl
 	}
-	placed(ms, out)
-	placed(ms, pl.unlisted)
 	return restLast(out, pl)
 }
 
@@ -899,7 +961,7 @@ func innerPatience(m provider.Member) int {
 // those unlisted it gathers for planGroup to put last.
 func planLevel(g provider.Group, ms []provider.Member, depth int, from provider.Protocol, pl *planned, asides *[]candidate, wAsides *[]Weighed, hold []provider.Group) []candidate {
 	keys := func(m provider.Member) []candidate {
-		cs, aside, left, barred := perKeyBarred(m.Provider, m.Model, from)
+		cs, aside, left, barred := perKeyBarredAs(m.Provider, m.Model, from, pl.useUnlisted)
 		// a group the member is reached through that is held to some
 		// accounts (Group.Accounts) holds it to them: one it leaves out
 		// is said on the plan's left, held, as a gateway key's are
@@ -978,10 +1040,11 @@ func planLevel(g provider.Group, ms []provider.Member, depth int, from provider.
 				for j < len(ms) && len(ms[j].Path) > depth+1 && ms[j].Path[depth] == m.Path[depth] {
 					j++
 				}
-				sub := planned{dry: pl.dry}
+				sub := planned{dry: pl.dry, useUnlisted: pl.useUnlisted}
 				cs := planLevel(m.Via[depth], ms[i:j], depth+1, from, &sub, asides, wAsides, hold)
 				cs, sub.order = sinkOwn(m.Via[depth], cs, sub.order)
 				pl.left = append(pl.left, sub.left...)
+				pl.held = append(pl.held, sub.held...)
 				pl.capped = append(pl.capped, sub.capped...)
 				pl.unlisted = append(pl.unlisted, sub.unlisted...)
 				pl.unlistedW = append(pl.unlistedW, sub.unlistedW...)
@@ -1920,7 +1983,10 @@ func spentAfter(cs []candidate) bool {
 // its place can be another (#1801). Unknown allowance, or a rest for a
 // rate limit or an error, is not spent.
 func spentModel(p provider.Provider, model string, from provider.Protocol, now time.Time) (back time.Time, spent bool) {
-	out, aside, _, barred := perKeyBarred(p, model, from)
+	out, aside, left, barred := perKeyBarred(p, model, from)
+	if len(out) == 0 && len(aside) == 0 && len(barred) == 0 && len(left) > 0 {
+		out, aside, _, _ = perKeyBarredAs(p, model, from, true)
+	}
 	soonest := func(t time.Time) {
 		if !t.IsZero() && (back.IsZero() || t.Before(back)) {
 			back = t

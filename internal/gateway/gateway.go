@@ -4067,6 +4067,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			turnedAway()
 			return
 		}
+		if len(cands) == 0 && !accountHeld && len(pl.unlisted) > 0 && canPromoteUnlisted(pl) {
+			// key model allowlist dropped the only listed fallback, leaving
+			// key-allowed unlisted candidates that can still be tried
+			cands, pl = restLast(promoteUnlisted(&pl), pl)
+		}
 	}
 	// a conversation that stays strictly where it is goes on on its
 	// account past the usage cap set on it, and is refused there, not
