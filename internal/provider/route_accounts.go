@@ -56,14 +56,17 @@ func (p Provider) accountsOrdered(also []Provider) []AccountOn {
 
 // AccountsFor are p's accounts on (AccountsOn) as routing takes them for
 // model: out, those it goes over; left, those whose own list (their plan)
-// leaves the model out, tried only after them; barred, those the user set
-// not to serve it (AccountModels, #474), then those held reports held
-// back (the gateway's usage caps; nil holds none). An account whose list
-// lacks the model would only answer 400, so it is in out only when no
-// account lists it (by the vendor's own id: an account's list names its
-// models by theirs, not by one the user lists one by). A list older than
-// the model, as magpie knows it (Account.listLags), is unknown, not a
-// plan without it: that account is in out.
+// leaves the model out, tried only after them (or when nothing else in
+// the plan serves it); barred, those the user set not to serve it
+// (AccountModels, #474), then those held reports held back (the gateway's
+// usage caps; nil holds none). An account whose own list lacks the model
+// would only answer 400, so it stays in left even when no account on p
+// lists it: inside a routing group or fallback chain another provider
+// that serves the model takes the request instead of hitting an account
+// whose plan lacks it (by the vendor's own id: an account's list names
+// its models by theirs, not by one the user lists one by). A list older
+// than the model, as magpie knows it (Account.listLags), is unknown, not
+// a plan without it: that account is in out.
 func (p Provider) AccountsFor(model string, held func(AccountOn) bool) (out, left, barred []AccountOn) {
 	all := slices.DeleteFunc(p.AccountsOn(), func(a AccountOn) bool {
 		if p.AccountServes(a.Account.User, model) {
@@ -90,15 +93,23 @@ func (p Provider) AccountsFor(model string, held func(AccountOn) bool) (out, lef
 			lacking = append(lacking, a)
 		}
 	}
-	if len(out) == 0 {
-		return all, nil, barred
+	if len(lacking) == 0 {
+		return out, nil, barred
 	}
 	// a list older than the model says nothing of it (listLags): such an
-	// account is asked as one that lists it, at its own place in the order
-	listing := slices.Clone(out)
+	// account is asked as one that lists it, at its own place in the order.
+	// Any account on p that lists the model — including one held at a cap —
+	// can tell when the model was first listed.
+	listed := slices.Clone(out)
+	lagRef := listed
+	for _, a := range barred {
+		if a.Account.Lists(own) {
+			lagRef = append(lagRef, a)
+		}
+	}
 	lags := map[int]bool{}
 	for _, a := range lacking {
-		if a.Account.listLags(own, listing) {
+		if a.Account.listLags(own, lagRef) {
 			lags[a.Rank] = true
 		} else {
 			left = append(left, a)
@@ -106,7 +117,7 @@ func (p Provider) AccountsFor(model string, held func(AccountOn) bool) (out, lef
 	}
 	if len(lags) > 0 {
 		out = slices.DeleteFunc(slices.Clone(all), func(a AccountOn) bool {
-			return !lags[a.Rank] && !slices.ContainsFunc(listing, func(o AccountOn) bool { return o.Rank == a.Rank })
+			return !lags[a.Rank] && !slices.ContainsFunc(listed, func(o AccountOn) bool { return o.Rank == a.Rank })
 		})
 	}
 	return out, left, barred

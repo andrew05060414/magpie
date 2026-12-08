@@ -865,11 +865,14 @@ func (p Provider) accountFor(model string) (Provider, bool) {
 	if p.Account == nil {
 		return p, true
 	}
-	out, _, _ := p.AccountsFor(model, nil)
-	if len(out) == 0 {
-		return p, false
+	out, left, _ := p.AccountsFor(model, nil)
+	if len(out) > 0 {
+		return out[0].Provider, true
 	}
-	return out[0].Provider, true
+	if len(left) > 0 {
+		return left[0].Provider, true
+	}
+	return p, false
 }
 
 // routedTo is q, the key or account an endpoint's test goes with, as the

@@ -770,7 +770,7 @@ func (s *Server) onKeys(r *http.Request, p provider.Provider, model, asked strin
 		msg, _ := cappedError(asked, pl.left, time.Now())
 		return nil, http.StatusTooManyRequests, msg
 	}
-	if len(cs) == 0 && slices.ContainsFunc(pl.left, func(w Weighed) bool { return w.Barred }) && !slices.ContainsFunc(pl.left, func(w Weighed) bool { return !w.Barred && !w.StandIn }) {
+	if len(cs) == 0 && slices.ContainsFunc(pl.left, func(w Weighed) bool { return w.Barred }) && !slices.ContainsFunc(pl.left, func(w Weighed) bool { return !w.Barred && !w.StandIn && !plainUnlisted(w) }) {
 		return nil, http.StatusForbidden, barredError(asked, pl.left)
 	}
 	if keyWho, held := accountHolds(r); held {

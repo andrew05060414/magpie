@@ -1040,8 +1040,10 @@ const ShapeRefusedHeader = "X-Magpie-Shape-Refused"
 // landed on doesn't know while its other channels serve it, code
 // invalid_model, words 「上游不认识这个模型」: an underscore isn't "invalid
 // model", and 不认识 wasn't among the Chinese words, so a group ended at
-// that member.
-var ModelUnserved = lazyre.New(`(?i)model.{0,80}(not (supported|accessible|available|found|enabled|allowed)|unsupported|does ?n[o']t exist|may not exist or you may not have access|unknown|invalid)|not_found_error.{0,40}"model: |(no such|unknown|invalid|unsupported) model|model_not_found|invalid_model|has no provider supported|deployment[ _]?not[ _]?found|deployment.{0,60}does ?n[o']t exist|模型.{0,12}(不存在|不支持|无权|未开通|不认识|无法识别)|(不认识|无法识别).{0,12}模型`)
+// that member. And agy-cli's 400 when an account's tier lacks the model:
+// "agy bridge: model gemini-4-neon is unavailable to this agy account"
+// ("unavailable to/for" — not transient "temporarily unavailable").
+var ModelUnserved = lazyre.New(`(?i)model.{0,80}(not (supported|accessible|available|found|enabled|allowed)|unsupported|unavailable\s+(to|for)\b|does ?n[o']t exist|may not exist or you may not have access|unknown|invalid)|not_found_error.{0,40}"model: |(no such|unknown|invalid|unsupported) model|model_not_found|invalid_model|has no provider supported|deployment[ _]?not[ _]?found|deployment.{0,60}does ?n[o']t exist|模型.{0,12}(不存在|不支持|无权|未开通|不认识|无法识别)|(不认识|无法识别).{0,12}模型`)
 
 // signInWords are words of a refusal about the sign-in itself, which a
 // model named beside them doesn't make the model's: "model gpt-x: invalid

@@ -689,8 +689,52 @@ func (s *Server) planPaused(p provider.Provider, model string, from provider.Pro
 			out[everyAt+i].everyOne = true
 		}
 	}
+	if len(out) == 0 && len(pl.unlisted) > 0 && canPromoteUnlisted(pl) {
+		out = promoteUnlisted(&pl)
+	}
 	out, pl.order, pl.left, _ = standInsOut(out, pl.order, pl.left, !p.NoStandIn)
 	return restLast(out, pl)
+}
+
+// plainUnlisted says w is in planned.left solely because its account or
+// key's own model list lacks the model — not barred, held, capped or a
+// NoStandIn member (barredOf and standInsOut also set Unlisted).
+func plainUnlisted(w Weighed) bool {
+	return w.Unlisted && !w.Barred && !w.Held && w.Capped == 0 && !w.StandIn
+}
+
+// canPromoteUnlisted says pl has no capable account held at a cap, out of
+// credits, barred by AccountModels, or excluded as NoStandIn, so when
+// nothing in the plan lists the model (e.g. a brand-new or custom model
+// not yet in cached account lists) pl.unlisted may be tried as a last
+// resort.
+func canPromoteUnlisted(pl planned) bool {
+	if len(pl.capped) > 0 || len(pl.held) > 0 {
+		return false
+	}
+	return !slices.ContainsFunc(pl.left, func(w Weighed) bool {
+		return w.Capped > 0 || w.Barred || w.Held || w.StandIn
+	})
+}
+
+// promoteUnlisted moves pl.unlisted into out and their rows from pl.left
+// into pl.order (with Unlisted cleared), clearing pl.unlisted/unlistedW.
+func promoteUnlisted(pl *planned) []candidate {
+	out := pl.unlisted
+	order := slices.Clone(pl.unlistedW)
+	for i := range order {
+		order[i].Unlisted = false
+	}
+	promoted := make(map[string]bool, len(order))
+	for _, w := range order {
+		promoted[w.ID+"/"+w.Model] = true
+	}
+	pl.left = slices.DeleteFunc(slices.Clone(pl.left), func(w Weighed) bool {
+		return plainUnlisted(w) && promoted[w.ID+"/"+w.Model]
+	})
+	pl.order = append(pl.order, order...)
+	pl.unlisted, pl.unlistedW = nil, nil
+	return out
 }
 
 // standInsOut leaves out, of cs in the order planned (before a failure
@@ -792,6 +836,9 @@ func planGroupAs(g provider.Group, ms []provider.Member, from provider.Protocol,
 	var asides []candidate
 	var wAsides []Weighed
 	out := planLevel(g, ms, 0, from, &pl, &asides, &wAsides, nil)
+	if len(out) == 0 && len(asides) == 0 && len(pl.unlisted) > 0 && canPromoteUnlisted(pl) {
+		out = promoteUnlisted(&pl)
+	}
 	// a member never another's stand-in goes only where the group's
 	// first, or those before it, are so set too
 	var other bool
@@ -1474,6 +1521,9 @@ func barredOf(cs []candidate, q provider.Provider, fallback bool, from provider.
 func barredError(model string, ws []Weighed) string {
 	var names []string
 	for _, w := range ws {
+		if !w.Barred {
+			continue
+		}
 		if !slices.Contains(names, w.Name) {
 			names = append(names, w.Name)
 		}
