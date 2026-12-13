@@ -605,6 +605,9 @@ another field, goes back as it came
 (`TestEffortClampedToTheLevelsListed`, `TestEffortNotClampedForOtherRefusals`).
 An account's refusal stays with #520's other accounts and error
 (`effort_accounts.go`), which now read the same words.
+Codex's persistent, which goes out as `disabled`, is refused by that word and
+read as a refusal of persistent, so it too goes on to an account that takes it
+(`TestPersistentRefusedGoesToAnotherAccount`).
 Any other 400 goes back as it came (`TestOtherBadRequestNotAskedAgainAtLow`). A session on Codex's
 own model sends them to ChatGPT as Codex sent them, whatever the config says
 (`TestCodexAppSideTurnsStayWithAnOwnModelSession`); so does a session model

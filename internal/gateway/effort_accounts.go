@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/lazyre"
+	"github.com/yetone/magpie/internal/provider"
 )
 
 // effortRemember is how long an account's refusal of a level is kept: a
@@ -110,7 +111,9 @@ var (
 
 // effortRefused reads a vendor's 400 as the reasoning level sent turned
 // away, and the levels it says it takes, if it says. A refusal of some
-// other field's value — text.verbosity's 'high' — isn't one.
+// other field's value — text.verbosity's 'high' — isn't one. Codex's
+// persistent goes out as "disabled" (responsesEffort), and is refused by
+// that word.
 func effortRefused(body []byte, sent string) (takes []string, ok bool) {
 	if sent == "" || len(body) == 0 {
 		return nil, false
@@ -133,7 +136,7 @@ func effortRefused(body []byte, sent string) (takes []string, ok bool) {
 	}
 	m := unsupportedEffort.FindStringSubmatch(s)
 	switch {
-	case m != nil && strings.EqualFold(m[1], sent):
+	case m != nil && (strings.EqualFold(m[1], sent) || sent == provider.PersistentEffort && responsesEffort(m[1]) == sent):
 	case m == nil && effortNamed.MatchString(s) && effortDenied.MatchString(s):
 	default:
 		return nil, false

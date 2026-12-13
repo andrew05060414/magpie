@@ -21,11 +21,16 @@ import (
 // account's plan doesn't take.
 const freeRefusesHigh = `{"error":{"message":"Unsupported value: 'high' is not supported with the 'gpt-6-luna' model. Supported values are: 'none', 'low', and 'medium'.","type":"invalid_request_error","param":"reasoning.effort","code":"unsupported_value"}}`
 
+// refusesPersistent is the ChatGPT backend's 400 for Codex's Persistent,
+// sent as "disabled", from an account that doesn't have it.
+const refusesPersistent = `{"error":{"message":"Unsupported value: 'disabled' is not supported with the 'gpt-6.3-astra' model. Supported values are: 'none', 'low', 'medium', 'high', 'xhigh', and 'max'.","type":"invalid_request_error","param":"reasoning.effort","code":"unsupported_value"}}`
+
 // effortAccounts signs Codex in to a Free ChatGPT account, first, with a
 // Plus one saved beside it, against a fake ChatGPT backend: the Free one
 // turns gpt-6-luna at high and above away. freeLevels are the levels the
-// Free account's model list gives gpt-6-luna. It returns the accounts
-// each request was tried on, in order.
+// Free account's model list gives gpt-6-luna. Both list gpt-6.3-astra with
+// persistent, which the Free one turns away. It returns the accounts each
+// request was tried on, in order.
 func effortAccounts(t *testing.T, freeLevels []string, plusOut *bool) func() []string {
 	t.Helper()
 	home := t.TempDir()
@@ -75,7 +80,7 @@ func effortAccounts(t *testing.T, freeLevels []string, plusOut *bool) func() []s
 			if acct == "acct-free" {
 				ls = freeLevels
 			}
-			io.WriteString(w, `{"models":[{"slug":"gpt-6-luna","visibility":"list","supported_reasoning_levels":`+levels(ls)+`}]}`)
+			io.WriteString(w, `{"models":[{"slug":"gpt-6-luna","visibility":"list","supported_reasoning_levels":`+levels(ls)+`},{"slug":"gpt-6.3-astra","visibility":"list","supported_reasoning_levels":`+levels(append(all[1:len(all):len(all)], "persistent"))+`}]}`)
 			return
 		}
 		var q struct {
@@ -91,6 +96,10 @@ func effortAccounts(t *testing.T, freeLevels []string, plusOut *bool) func() []s
 		case acct == "acct-free" && strings.Contains(string(b), "make it fail"):
 			w.WriteHeader(400)
 			io.WriteString(w, `{"error":{"message":"Invalid 'input[0].content': string too long.","type":"invalid_request_error","param":"input","code":"string_above_max_length"}}`)
+			return
+		case acct == "acct-free" && q.Reasoning.Effort == "disabled":
+			w.WriteHeader(400)
+			io.WriteString(w, refusesPersistent)
 			return
 		case acct == "acct-free" && q.Reasoning.Effort != "none" && q.Reasoning.Effort != "low" && q.Reasoning.Effort != "medium":
 			w.WriteHeader(400)
@@ -162,6 +171,34 @@ func TestEffortRefusedGoesToAnotherAccount(t *testing.T) {
 	}
 }
 
+// Codex's Persistent, sent as "disabled", turned away by an account whose
+// list has it goes on to the one that takes it, and after that straight
+// there; the first still answers at other levels.
+func TestPersistentRefusedGoesToAnotherAccount(t *testing.T) {
+	plusOut := false
+	tried := effortAccounts(t, []string{"none", "low", "medium"}, &plusOut)
+	ask := func(effort string) (int, string, string) {
+		code, body := post(t, "/v1/responses", `{"model":"codex/gpt-6.3-astra","input":"ping","reasoning":{"effort":"`+effort+`"}}`)
+		return code, body, strings.Join(tried(), ",")
+	}
+	if code, body, got := ask("disabled"); code != 200 || !strings.Contains(body, "pong") || got != "acct-free:disabled,acct-plus:disabled" {
+		t.Fatalf("persistent: status %d, tried %s: %s", code, got, body)
+	}
+	if code, body, got := ask("disabled"); code != 200 || got != "acct-plus:disabled" {
+		t.Fatalf("persistent again: status %d, tried %s: %s", code, got, body)
+	}
+	if code, body, got := ask("medium"); code != 200 || got != "acct-free:medium" {
+		t.Fatalf("medium: status %d, tried %s: %s", code, got, body)
+	}
+	// with no account left that takes it, the agent is told, and the level
+	// isn't lowered
+	plusOut = true
+	if code, body, got := ask("disabled"); code != 400 || got != "acct-plus:disabled,acct-free:disabled" ||
+		!strings.Contains(body, `doesn't take reasoning effort \"persistent\" on gpt-6.3-astra`) {
+		t.Fatalf("plus out: status %d, tried %s: %s", code, got, body)
+	}
+}
+
 // The Free account's own model list gives gpt-6-luna no high: a request at
 // high goes to the Plus one without the Free one being asked; with the
 // Plus one out, the Free one is asked last, and its refusal is told as
@@ -192,8 +229,16 @@ func TestEffortRefusedWords(t *testing.T) {
 	if takes, ok := effortRefused([]byte(freeRefusesHigh), "high"); !ok || strings.Join(takes, ",") != "none,low,medium" {
 		t.Fatalf("not read: %v %v", takes, ok)
 	}
+	// Codex's persistent, by the word the API has for it or its own
+	for _, sent := range []string{"persistent", "disabled"} {
+		if takes, ok := effortRefused([]byte(refusesPersistent), sent); !ok || strings.Join(takes, ",") != "none,low,medium,high,xhigh,max" {
+			t.Errorf("persistent sent as %s not read: %v %v", sent, takes, ok)
+		}
+	}
 	for _, c := range []struct{ body, sent string }{
 		{freeRefusesHigh, "medium"},
+		{freeRefusesHigh, "persistent"},
+		{refusesPersistent, "max"},
 		{`{"error":{"message":"Unsupported value: 'high' is not supported with this model.","param":"text.verbosity","code":"unsupported_value"}}`, "high"},
 		{`{"error":{"message":"Unsupported value: 'priority' is not supported with this model.","param":"service_tier","code":"unsupported_value"}}`, "high"},
 		{`{"error":{"message":"Invalid 'input[0].content': string too long."}}`, "high"},
