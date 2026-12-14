@@ -98,7 +98,7 @@ func TestAgyApartSwitchLeavesTheAppAlone(t *testing.T) {
 	if got := agyGot(t, agyTokenFile(w.bHome)); got != agyGot(t, file) {
 		t.Fatalf("b's home holds %s", got)
 	}
-	if got := agyGot(t, agyFileBackupPath()); got != was {
+	if got := agyGot(t, agyFileBackupPath(was)); got != was {
 		t.Fatalf("the copy of what agy had: %s", got)
 	}
 	if on, _, err := AgyOn(); err != nil || on != "b@x.com" || agyFirst(t) != "b@x.com" {
@@ -120,7 +120,7 @@ func TestAgyApartSwitchLeavesTheAppAlone(t *testing.T) {
 	if s, _ := agyParse(agyGot(t, file)); s.Email != "a@x.com" || s.refreshToken() != "ra" || agyFirst(t) != "a@x.com" {
 		t.Fatalf("agy's file holds %+v, first %q", s, agyFirst(t))
 	}
-	if got := agyGot(t, agyFileBackupPath()); got != was {
+	if got := agyGot(t, agyFileBackupPath(was)); got != was {
 		t.Fatalf("a switch between magpie's accounts wrote over the copy: %s", got)
 	}
 	if got := agyGot(t, plugin.AuthPath()); got != auth {
@@ -380,8 +380,18 @@ func TestAgyApartKeepsTheOnlyCopyOfAListedAccount(t *testing.T) {
 	if err := SwitchLogin(agyCLIID, "b@x.com"); err != nil {
 		t.Fatal(err)
 	}
-	if agyGot(t, agyFileBackupPath()) != newer || agyGot(t, kept) != only {
+	if agyGot(t, agyFileBackupPath(newer)) != newer || agyGot(t, kept) != only {
 		t.Fatal("a sign-in of a's that differs from its copy wasn't kept aside")
+	}
+
+	// another account's, kept aside after it, leaves it there
+	other := agyValue("app@x.com", "rapp", "acc-app", time.Now().Add(time.Hour))
+	agyPut(t, file, other)
+	if err := SwitchLogin(agyCLIID, "b@x.com"); err != nil {
+		t.Fatal(err)
+	}
+	if agyGot(t, agyFileBackupPath(other)) != other || agyGot(t, agyFileBackupPath(newer)) != newer {
+		t.Fatal("one sign-in kept aside was written over by another")
 	}
 }
 

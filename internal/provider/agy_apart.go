@@ -40,6 +40,8 @@ package provider
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -115,10 +117,19 @@ func agyStoreHere() (agyKeyring, error) {
 	return agyFileStore{path: agyTokenFile(home)}, nil
 }
 
-// agyFileBackupPath keeps the sign-in agy's file held that no account of
-// magpie's has a copy of, when a switch writes over it: it may be the
-// only one (agyKeepReplaced).
-func agyFileBackupPath() string { return filepath.Join(settings.Dir(), "agy-file-backup.json") }
+// agyFileBackupPath keeps live, the sign-in agy's file held that no
+// account of magpie's has a copy of, when a switch writes over it: it may
+// be the only one (agyKeepReplaced). Each sign-in, told by its refresh
+// token, has a file of its own, so that one kept never writes over
+// another's; the name gives away neither the account nor the token.
+func agyFileBackupPath(live string) string {
+	id := live
+	if s, err := agyParse(live); err == nil && s.refreshToken() != "" {
+		id = s.refreshToken()
+	}
+	sum := sha256.Sum256([]byte(id))
+	return filepath.Join(settings.Dir(), "agy-file-backup-"+hex.EncodeToString(sum[:8])+".json")
+}
 
 // switchAgyApart signs agy in to user, one of agy-cli's accounts, in agy's
 // own file alone (AgyApart). It refuses as switchAgyLogin does, step by
@@ -278,7 +289,7 @@ func agyKeepReplaced(ls []sideLogin, auths map[string]json.RawMessage, old agySt
 			return nil
 		}
 	}
-	return writePrivateQuiet(agyFileBackupPath(), []byte(live))
+	return writePrivateQuiet(agyFileBackupPath(live), []byte(live))
 }
 
 // agyWithCopies is those of users, agy-cli's accounts, a switch can sign
