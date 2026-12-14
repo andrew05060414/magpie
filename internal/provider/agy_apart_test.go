@@ -107,6 +107,9 @@ func TestAgyApartSwitchLeavesTheAppAlone(t *testing.T) {
 	if time.Since(AgySwitchedAt()) > time.Minute {
 		t.Fatalf("AgySwitchedAt = %v", AgySwitchedAt())
 	}
+	if got := agyGot(t, plugin.AuthPath()); got != auth {
+		t.Fatalf("plugin-auth.json changed by the first switch:\n%s\nwas\n%s", got, auth)
+	}
 
 	// to the account listed as agy's own, from the copy kept of it: Google
 	// is down, its access token has an hour to run
@@ -171,6 +174,38 @@ func TestAgyApartOffIsAsBefore(t *testing.T) {
 	}
 	if !AgyApartSet() || AgyApart() {
 		t.Fatalf("with Only switch off: set %v, on %v", AgyApartSet(), AgyApart())
+	}
+}
+
+// Turned on before Only switch is, as the CLI tells a user to: from the
+// moment Only switch is on, agy is on what its file says, whatever was
+// read of the keyring before, and the keyring isn't read again.
+func TestAgyApartOnBeforeSwitchOnly(t *testing.T) {
+	agyWorld(t, true)
+	home, _ := os.UserHomeDir()
+	agyPut(t, agyTokenFile(home), agyValue("app@x.com", "rapp", "acc-app", time.Now().Add(time.Hour)))
+	agyRunning(t, agyTheApp)
+	if on, _, err := AgyOnHeld(); on != "a@x.com" || err != nil {
+		t.Fatalf("before: AgyOnHeld = %q, %v", on, err)
+	}
+	if err := SetSwitchOnly(agyCLIID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetAgyApart(true); err != nil {
+		t.Fatal(err)
+	}
+	agyKeyringHere = func() (agyKeyring, error) { return agyUntouched{t}, nil }
+	if err := SetSwitchOnly(agyCLIID, true); err != nil {
+		t.Fatal(err)
+	}
+	if on, _, err := AgyOnHeld(); on != "app@x.com" || err != nil {
+		t.Fatalf("AgyOnHeld = %q, %v", on, err)
+	}
+	if err := SwitchLogin(agyCLIID, "b@x.com"); err != nil {
+		t.Fatal(err)
+	}
+	if on, _, err := AgyOnHeld(); on != "b@x.com" || err != nil {
+		t.Fatalf("after a switch: AgyOnHeld = %q, %v", on, err)
 	}
 }
 

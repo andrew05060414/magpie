@@ -19,7 +19,10 @@ package provider
 // for magpie:
 //
 //   - the account agy is on is read from it (AgyOn), and a switch writes it
-//     alone: the keyring is neither read nor written;
+//     alone: neither reads nor writes the keyring. The agy-cli plugin
+//     still reads it, and never writes it, to tell whose it is when it
+//     serves or reads the usage of the account with no home; held by
+//     another account, the app's, it uses the copy it kept;
 //   - the app is nothing to a switch: neither the app running nor a turn of
 //     its own holds one back, it is never quit, and no Restart is offered
 //     for a switch. agy still holds one back, as one running writes its

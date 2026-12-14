@@ -1427,7 +1427,7 @@ func agyApartCmd(args []string, usage string) error {
 		fmt.Println(green.Render("✓"), "agy and the Antigravity app share one sign-in again: start agy without "+provider.AgyFileStorageEnv)
 		return nil
 	}
-	fmt.Println(green.Render("✓"), "magpie switches agy in a file of its own; the Antigravity app's account is never read, switched or waited for")
+	fmt.Println(green.Render("✓"), "magpie switches agy in a file of its own; the Antigravity app is never waited for or closed, and keeps its account")
 	fmt.Println(" ", muted.Render(how))
 	if !provider.AgyApart() {
 		fmt.Println(" ", muted.Render(inert))
