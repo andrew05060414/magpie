@@ -214,6 +214,11 @@ type Provider struct {
 	// reach: never read, written or switched (claude_isolated.go, #9811).
 	// It is this computer's own, as SwitchOnly is.
 	Isolated bool `json:"isolated,omitempty"`
+	// AppApart, on Antigravity CLI's accounts, has magpie switch agy
+	// (SwitchOnly) in the file agy keeps its sign-in in when told to, and
+	// leave the keyring's, the Antigravity app's, alone (agy_apart.go). It
+	// is this computer's own, as SwitchOnly is.
+	AppApart bool `json:"appApart,omitempty"`
 	// RestartApp, on Codex's subscription, has magpie restart the Codex
 	// app's own app-server for a change it makes by itself that the app
 	// works without: the switch back once the account it moved off has
@@ -1469,7 +1474,7 @@ func accountSettings(a, pk Provider) Provider {
 	a.Models, a.Unlisted, a.Off, a.Fallback, a.Routing, a.Affinity, a.KeepLogin, a.KeepLoginAs, a.Contexts, a.Family = pk.Models, pk.Unlisted, pk.Off, pk.Fallback, pk.Routing, pk.Affinity, pk.KeepLogin, pk.KeepLoginAs, pk.Contexts, pk.Family
 	a.OffUntil = pk.OffUntil // a timed stop (provider_off_until.go)
 	a.SwitchOnly, a.RestartApp, a.AutoSwitch, a.AutoSwitchSet = pk.SwitchOnly, pk.RestartApp, pk.AutoSwitch, pk.AutoSwitchSet
-	a.Isolated = pk.Isolated
+	a.Isolated, a.AppApart = pk.Isolated, pk.AppApart
 	a.Sink, a.NoModels, a.BestInFamily, a.FreeOnly = pk.Sink, pk.NoModels, pk.BestInFamily, pk.FreeOnly
 	a.NativeCompaction = pk.NativeCompaction
 	// ChatGPT's socket=, and a Copilot account's socket=off (#9074)

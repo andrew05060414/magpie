@@ -29,7 +29,9 @@ import (
 // "go-keyring-encoded:"), on Windows as the credential's bytes, on Linux
 // to the Secret Service as it is. Where agy has no keyring to use (WSL, a
 // Linux with no D-Bus session) it keeps the same JSON in a file instead,
-// .gemini/antigravity-cli/antigravity-oauth-token under its home.
+// .gemini/antigravity-cli/antigravity-oauth-token under its home. Told to
+// (AgyFileStorageEnv), agy keeps it there on any system, which is how it
+// is kept apart from the app (agy_apart.go).
 //
 // magpie writes it only to switch agy to another of its accounts
 // (agy_switch.go, Provider.SwitchOnly), and only in place: macOS' item is
@@ -63,11 +65,19 @@ var agyEnvSignIns = []string{"GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ADC_AUTH",
 // put a stand-in in its place and never reach the real one.
 var agyKeyringHere = agySystemKeyring
 
-func agySystemKeyring() (agyKeyring, error) {
+// agyEnvSignedIn is an error when one of agyEnvSignIns is set.
+func agyEnvSignedIn() error {
 	for _, k := range agyEnvSignIns {
 		if os.Getenv(k) != "" {
-			return nil, fmt.Errorf("agy signs in with %s here, not with an account in the keyring", k)
+			return fmt.Errorf("agy signs in with %s here, not with an account in the keyring", k)
 		}
+	}
+	return nil
+}
+
+func agySystemKeyring() (agyKeyring, error) {
+	if err := agyEnvSignedIn(); err != nil {
+		return nil, err
 	}
 	if settings.KeychainOff() && (runtime.GOOS != "linux" || !agyLinuxUsesFile()) {
 		return nil, errKeychainOff

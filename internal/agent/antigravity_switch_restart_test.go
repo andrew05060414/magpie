@@ -2,11 +2,16 @@ package agent
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // A switch of agy's account (#1908) reaches the Antigravity app when it
@@ -76,5 +81,26 @@ func TestAntigravityRestartWindowsImage(t *testing.T) {
 	}
 	if r.win(`C:\Tools\other\Antigravity.exe`) {
 		t.Fatal("another folder's Antigravity.exe taken for the app")
+	}
+}
+
+// A switch of agy's account kept apart from the Antigravity app's
+// (provider.AgyApart) is nothing to the app: no Restart is offered for it.
+func TestAntigravityNoRestartForAnAgyKeptApart(t *testing.T) {
+	restartSandbox(t)
+	if err := os.MkdirAll(filepath.Dir(provider.Path()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(settings.Dir(), "agy-switched-at"), []byte(time.Now().UTC().Format(time.RFC3339Nano)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, apart := range []bool{false, true} {
+		b := fmt.Sprintf(`{"providers":[{"id":%q,"switchOnly":true,"appApart":%v}]}`, provider.AgyCLIID, apart)
+		if err := os.WriteFile(provider.Path(), []byte(b), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := agySwitchedAt(); got.IsZero() != apart {
+			t.Fatalf("apart %v: agy's sign-in the app reads was switched at %v", apart, got)
+		}
 	}
 }

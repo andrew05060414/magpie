@@ -14,6 +14,7 @@ func TestKeepLoginIsNoChange(t *testing.T) {
 	p := provider.Provider{ID: "codex", Name: "Codex"}
 	home := backup.Bundle{Providers: []provider.Provider{p}}
 	p.KeepLogin, p.KeepLoginAs, p.SwitchOnly, p.RestartApp = true, "work@example.com", true, true
+	p.AppApart = true
 	office := backup.Bundle{Providers: []provider.Provider{p}}
 	if hashes(home)["providers"] != hashes(office)["providers"] {
 		t.Fatal("the account kept signed in changed the providers hash")

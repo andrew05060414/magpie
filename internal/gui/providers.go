@@ -3450,6 +3450,7 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 					in.SwitchOnly, in.RestartApp = old.SwitchOnly, old.RestartApp       // switchonly, restartapp
 					in.AutoSwitch, in.AutoSwitchSet = old.AutoSwitch, old.AutoSwitchSet // autoswitch
 					in.Isolated = old.Isolated                                          // isolated
+					in.AppApart = old.AppApart                                          // set by the CLI (accounts apart agy-cli)
 					in.KeepSelf = old.KeepSelf                                          // keepself
 					in.ThisDevice, in.SyncLocal = old.ThisDevice, old.SyncLocal         // thisdevice
 					in.CapStop, in.CapCareful = old.CapStop, old.CapCareful             // capstop, capcareful

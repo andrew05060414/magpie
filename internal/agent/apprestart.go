@@ -469,9 +469,16 @@ var desktopSetsHere = func() []desktopPaths {
 	return desktopSets(desktopdir.OS, home, os.Getenv)
 }
 
-// agySwitchedAt is when magpie last switched agy's account; a var so
-// tests set it.
-var agySwitchedAt = provider.AgySwitchedAt
+// agySwitchedAt is when magpie last switched the sign-in agy shares with
+// the Antigravity app, zero while agy's is kept apart from it
+// (provider.AgyApart): a switch is then nothing to the app. A var so tests
+// set it.
+var agySwitchedAt = func() time.Time {
+	if provider.AgyApart() {
+		return time.Time{}
+	}
+	return provider.AgySwitchedAt()
+}
 
 // restarting holds one restart per agent at a time, so a second click
 // waits for the first instead of quitting the app it just opened.

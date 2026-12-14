@@ -167,6 +167,7 @@ func agyRunningNow(ctx context.Context) (AgyRunning, error) {
 		return r, err
 	}
 	me := agySelfPID()
+	apart := AgyApart() // the app is on a sign-in of its own then
 	parent := make(map[int]int, len(ps))
 	for _, p := range ps {
 		parent[p.PID] = p.PPID
@@ -185,7 +186,7 @@ func agyRunningNow(ctx context.Context) (AgyRunning, error) {
 		}
 		switch agyProcKind(p.Args) {
 		case "app":
-			r.App = true
+			r.App = !apart
 		case "agy":
 			env, err := agyEnvOf(ctx, p.PID, "SSH_CONNECTION")
 			if err == nil && env["SSH_CONNECTION"] != "" {
@@ -284,14 +285,18 @@ func nextAgyLogin(ctx context.Context) (from, to string, ok bool, why string) {
 	if s.Unread != "" {
 		return "", "", false, "agy's sign-in couldn't be read (" + s.Unread + "), so the account it is on is unknown"
 	}
+	apart := AgyApart()
 	var spares []string
 	for _, l := range ls {
 		switch {
-		case l.Active:
+		case l.Active && (!apart || s.On != ""): // with no sign-in, agy is on none
 			from = l.User
 		case l.On && l.Lapsed == "" && !l.Token && !l.AccessOnly:
 			spares = append(spares, l.User)
 		}
+	}
+	if from == "" && apart {
+		return agyFirstWithRoom(ctx, s.On, spares)
 	}
 	if from == "" {
 		if s.On != "" {
@@ -390,7 +395,7 @@ type AgyWait struct {
 // automatically is off for one magpie makes by itself.
 func AgyWaiting() *AgyWait {
 	agyPending.Lock()
-	w := AgyWait{From: agyPending.from, To: agyPending.to, App: agyPending.running.App, PIDs: slices.Clone(agyPending.running.PIDs), Plugin: slices.Clone(agyPending.running.Plugin), Picked: agyPending.picked, Turn: agyPending.turn, Quits: AgyAppQuit != nil}
+	w := AgyWait{From: agyPending.from, To: agyPending.to, App: agyPending.running.App, PIDs: slices.Clone(agyPending.running.PIDs), Plugin: slices.Clone(agyPending.running.Plugin), Picked: agyPending.picked, Turn: agyPending.turn, Quits: AgyAppQuit != nil && !AgyApart()}
 	agyPending.Unlock()
 	if w.To == "" || !w.Picked && !agyAutoSwitching() {
 		return nil
@@ -428,6 +433,7 @@ func SwitchAgyWhenSpent(ctx context.Context) (to string, waiting bool, err error
 // idle ACP servers alone are ended for it (agyEndIdleAcp), never the
 // Antigravity app.
 func switchAgyWhenFree(ctx context.Context, from, to string) (string, bool, error) {
+	reason := agySwitchWhy(from)
 	err := switchLoginBy(agyCLIID, to, true)
 	if busy, _, _ := agyBusy(err); busy != nil && !busy.App && agyEndIdleAcp(ctx, *busy, to) {
 		err = switchLoginBy(agyCLIID, to, true)
@@ -446,7 +452,7 @@ func switchAgyWhenFree(ctx context.Context, from, to string) (string, bool, erro
 			r, what = *busy, strings.Join(busy.names(), ", ")+" has quit"
 		}
 		if !agyPending.said || !strings.EqualFold(agyPending.to, to) {
-			log.Printf("agy: %s has used its allowance; the switch to %s is put off until %s: while it runs it keeps %s's sign-in and writes it back over a switch", from, to, what, from)
+			log.Printf("agy: %s; the switch to %s is put off until %s: while it runs it keeps the sign-in it has and writes it back over a switch", reason, to, what)
 		}
 		agyPending.from, agyPending.to, agyPending.said, agyPending.running, agyPending.turn = from, to, true, r, turn
 		return "", true, nil
@@ -459,8 +465,7 @@ func switchAgyWhenFree(ctx context.Context, from, to string) (string, bool, erro
 	if err != nil {
 		return "", false, err
 	}
-	share, _ := loginSwitching(agyCLIID)
-	log.Printf("agy: %s has used %g%% or more of its allowance; signed it in to %s", from, share, to)
+	log.Printf("agy: %s; signed it in to %s", reason, to)
 	return to, false, nil
 }
 

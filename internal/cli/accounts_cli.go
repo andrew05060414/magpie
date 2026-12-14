@@ -35,7 +35,7 @@ func accountsCmd(args []string) error {
 	if len(args) > 1 && args[1] == "discovery" {
 		return accountsDiscoveryCmd(args[2:])
 	}
-	const usage = "usage: magpie accounts [claude|codex|grok|copilot|gemini|antigravity|zed|factory|mimo|<plugin>] [--json] | magpie accounts add <claude|codex|gemini|antigravity|zed|factory|mimo|<plugin>> | magpie accounts add copilot [--host <name>.ghe.com] | magpie accounts import <codex|claude|antigravity|factory|<plugin>> <file>... [--yes] | magpie accounts import codex <file>... --access-only [--yes] | magpie accounts access-only codex <email> [on|off] | magpie accounts refresh [--json] | magpie accounts checkin [--json] | magpie accounts switch|forget <claude|codex|gemini|antigravity|zed|factory|mimo|<plugin>> <email> | magpie accounts switch <claude|codex> next | magpie accounts switch|forget copilot <login>[@<name>.ghe.com] [--host <name>.ghe.com] | magpie accounts project <gemini|antigravity> <email> <gcp-project-id> | magpie accounts alias <agent|<plugin>> <email> [<name>|--clear] | magpie accounts switch-only <codex|claude|agy-cli> [on|off] | magpie accounts auto-switch <codex|claude|agy-cli> [on|off] | magpie accounts apart claude [on|off] | magpie accounts signin <workbuddy|workbuddy-ai> [switch|forget <name>]"
+	const usage = "usage: magpie accounts [claude|codex|grok|copilot|gemini|antigravity|zed|factory|mimo|<plugin>] [--json] | magpie accounts add <claude|codex|gemini|antigravity|zed|factory|mimo|<plugin>> | magpie accounts add copilot [--host <name>.ghe.com] | magpie accounts import <codex|claude|antigravity|factory|<plugin>> <file>... [--yes] | magpie accounts import codex <file>... --access-only [--yes] | magpie accounts access-only codex <email> [on|off] | magpie accounts refresh [--json] | magpie accounts checkin [--json] | magpie accounts switch|forget <claude|codex|gemini|antigravity|zed|factory|mimo|<plugin>> <email> | magpie accounts switch <claude|codex> next | magpie accounts switch|forget copilot <login>[@<name>.ghe.com] [--host <name>.ghe.com] | magpie accounts project <gemini|antigravity> <email> <gcp-project-id> | magpie accounts alias <agent|<plugin>> <email> [<name>|--clear] | magpie accounts switch-only <codex|claude|agy-cli> [on|off] | magpie accounts auto-switch <codex|claude|agy-cli> [on|off] | magpie accounts apart <claude|agy-cli> [on|off] | magpie accounts signin <workbuddy|workbuddy-ai> [switch|forget <name>]"
 	agentID := func(s string) (string, error) {
 		switch strings.ToLower(s) {
 		case "claude", "cc":
@@ -252,7 +252,11 @@ func accountsCmd(args []string) error {
 		}
 		provider.NoteReordered(id)
 		if p, err := provider.Find(id); err == nil && id == provider.PluginID(provider.AgyCLIID) && p.SwitchOnly {
-			fmt.Println(green.Render("✓"), "agy is now signed in as", who, muted.Render("· the Antigravity app takes it when it starts again"))
+			then := "· the Antigravity app takes it when it starts again"
+			if provider.AgyApart() {
+				then = "· the Antigravity app keeps its own account"
+			}
+			fmt.Println(green.Render("✓"), "agy is now signed in as", who, muted.Render(then))
 			return nil
 		}
 		if _, plug := provider.PluginOf(id); plug || id == "gemini" || id == "antigravity" || id == "copilot" {
@@ -388,6 +392,10 @@ func agySignInLine(which string, rows []accountRow) string {
 	if err != nil {
 		return "  " + muted.Render(fmt.Sprintf("magpie couldn't read which account agy is signed in to (%s: %v)", where, err))
 	}
+	both, are := "agy and the Antigravity app", "are"
+	if provider.AgyApart() {
+		both, are = "agy", "is"
+	}
 	first := ""
 	for i := range rows {
 		email, _, _ := strings.Cut(rows[i].User, " · ")
@@ -404,11 +412,11 @@ func agySignInLine(which string, rows []accountRow) string {
 	case on == "":
 		return ""
 	case which == agy && first != "" && !strings.EqualFold(first, on):
-		return "  " + bold.Render("!") + fmt.Sprintf(" agy and the Antigravity app are signed in to %s (%s), not %s: signed in outside magpie", shownAccount(agy, on), where, shownAccount(agy, first))
+		return "  " + bold.Render("!") + fmt.Sprintf(" %s %s signed in to %s (%s), not %s: signed in outside magpie", both, are, shownAccount(agy, on), where, shownAccount(agy, first))
 	case which == agy:
 		return ""
 	}
-	return "  " + muted.Render(fmt.Sprintf("agy and the Antigravity app are signed in to %s (%s) · switch it: magpie accounts switch agy-cli <email>", shownAccount(agy, on), where))
+	return "  " + muted.Render(fmt.Sprintf("%s %s signed in to %s (%s) · switch it: magpie accounts switch agy-cli <email>", both, are, shownAccount(agy, on), where))
 }
 
 // antigravitySwitched is the subscription `magpie accounts switch
@@ -1347,9 +1355,12 @@ func accessOnlyCmd(args []string) error {
 // apartCmd is `magpie accounts apart claude [on|off]`: the Claude accounts
 // kept apart from Claude Code's own sign-in, each in a directory of
 // magpie's, ~/.claude never read, written or switched (#9811). With no on
-// or off it says which it is.
+// or off it says which it is. `magpie accounts apart agy-cli` is agyApartCmd.
 func apartCmd(args []string) error {
-	const usage = "usage: magpie accounts apart claude [on|off]"
+	const usage = "usage: magpie accounts apart claude [on|off] | magpie accounts apart agy-cli [on|off]"
+	if len(args) >= 1 && len(args) <= 2 && strings.ToLower(args[0]) == "agy-cli" {
+		return agyApartCmd(args[1:], usage)
+	}
 	if len(args) < 1 || len(args) > 2 || strings.ToLower(args[0]) != "claude" {
 		return fmt.Errorf("%s", usage)
 	}
@@ -1381,6 +1392,49 @@ func apartCmd(args []string) error {
 	return nil
 }
 
+// agyApartCmd is `magpie accounts apart agy-cli [on|off]`: agy switched in
+// a file of its own, the Antigravity app and its account left alone
+// (provider.AgyApart). It moves no sign-in. With no on or off it says
+// which it is.
+func agyApartCmd(args []string, usage string) error {
+	how := "start agy with " + provider.AgyFileStorageEnv + "=1 (in Multica, in the agent's environment): without it agy still runs on the Antigravity app's account. Don't set it for your whole user, the app knows it too"
+	inert := "it changes nothing until magpie switches agy: magpie accounts switch-only agy-cli on"
+	if len(args) == 0 {
+		switch {
+		case !provider.AgyApartSet():
+			fmt.Println("off · agy and the Antigravity app share one sign-in; a switch of agy's account waits for the app to quit")
+			return nil
+		case !provider.AgyApart():
+			fmt.Println("on ·", inert)
+		default:
+			fmt.Println("on · magpie switches agy in a file of its own; the Antigravity app keeps its account")
+		}
+		fmt.Println(" ", muted.Render(how))
+		return nil
+	}
+	var on bool
+	switch strings.ToLower(args[0]) {
+	case "on":
+		on = true
+	case "off":
+	default:
+		return fmt.Errorf("%s", usage)
+	}
+	if err := provider.SetAgyApart(on); err != nil {
+		return err
+	}
+	if !on {
+		fmt.Println(green.Render("✓"), "agy and the Antigravity app share one sign-in again: start agy without "+provider.AgyFileStorageEnv)
+		return nil
+	}
+	fmt.Println(green.Render("✓"), "magpie switches agy in a file of its own; the Antigravity app's account is never read, switched or waited for")
+	fmt.Println(" ", muted.Render(how))
+	if !provider.AgyApart() {
+		fmt.Println(" ", muted.Render(inert))
+	}
+	return nil
+}
+
 // switchOnlyCmd is `magpie accounts switch-only <codex|claude|agy-cli> [on|off]`:
 // magpie only switches the agent's own sign-in to the next account with
 // room. Codex's requests are then never sent through the gateway for
@@ -1399,6 +1453,8 @@ func switchOnlyCmd(args []string) error {
 	if len(args) == 1 {
 		on := provider.SwitchOnly(id)
 		switch {
+		case id == "agy-cli" && on && provider.AgyApart():
+			fmt.Println("on · picking an Antigravity CLI account signs agy in to it, and not the Antigravity app (magpie accounts apart agy-cli); magpie serves no requests on these accounts")
 		case id == "agy-cli" && on:
 			fmt.Println("on · picking an Antigravity CLI account signs agy and the Antigravity app in to it; magpie serves no requests on these accounts")
 		case id == "agy-cli":
@@ -1428,6 +1484,8 @@ func switchOnlyCmd(args []string) error {
 	// the agents' configs and model lists follow now, not at the next start
 	agent.SyncCatalog()
 	switch {
+	case id == "agy-cli" && on && provider.AgyApart():
+		fmt.Println(green.Render("✓"), "picking an Antigravity CLI account (magpie accounts switch agy-cli <email>) now signs agy in to it, once agy has quit, and not the Antigravity app; magpie serves no requests on these accounts. To have magpie switch when one runs low: magpie accounts auto-switch agy-cli on")
 	case id == "agy-cli" && on:
 		fmt.Println(green.Render("✓"), "picking an Antigravity CLI account (magpie accounts switch agy-cli <email>) now signs agy and the Antigravity app in to it, once both have quit; magpie serves no requests on these accounts. To have magpie switch when one runs low: magpie accounts auto-switch agy-cli on")
 	case id == "agy-cli":
@@ -1442,6 +1500,14 @@ func switchOnlyCmd(args []string) error {
 		fmt.Println(green.Render("✓"), "magpie serves requests on the Claude accounts that are on again")
 	}
 	return nil
+}
+
+// agyQuits is what a switch of agy's account waits for.
+func agyQuits() string {
+	if provider.AgyApart() {
+		return "agy has"
+	}
+	return "agy and the Antigravity app have"
 }
 
 // autoSwitchCmd is `magpie accounts auto-switch <codex|claude|agy-cli>
@@ -1468,7 +1534,7 @@ func autoSwitchCmd(args []string) error {
 		case !p.SwitchOnly && id != "agy-cli":
 			fmt.Printf("off · magpie switches %s's sign-in by itself only with switch-only on (magpie accounts switch-only %s on)\n", name, id)
 		case p.AutoSwitchOn() && p.SwitchOnly && id == "agy-cli":
-			fmt.Println("on · when the account agy is on runs low, magpie signs agy in to the next account with room, once agy and the Antigravity app have quit")
+			fmt.Println("on · when the account agy is on runs low, magpie signs agy in to the next account with room, once " + agyQuits() + " quit")
 		case p.AutoSwitchOn() && p.SwitchOnly:
 			fmt.Printf("on · when the account %s is on runs low, magpie signs it in to the next account with room\n", name)
 		default:
@@ -1489,7 +1555,7 @@ func autoSwitchCmd(args []string) error {
 	}
 	switch {
 	case on && id == "agy-cli":
-		fmt.Println(green.Render("✓"), "when the account agy is on runs low, magpie signs agy in to the next Antigravity CLI account with room; while agy or the Antigravity app runs, it waits until they have quit")
+		fmt.Println(green.Render("✓"), "when the account agy is on runs low, magpie signs agy in to the next Antigravity CLI account with room; a switch waits until "+agyQuits()+" quit")
 	case on:
 		fmt.Println(green.Render("✓"), "when the account "+name+" is on runs low, magpie signs it in to the next account with room")
 	default:

@@ -63,6 +63,10 @@ import (
 // or else once what runs has finished. magpie's own switches (agy_auto.go)
 // never quit the app. Either ends agy's idle ACP servers that an editor
 // such as Orca keeps running, which the editor starts again (agy_acp.go).
+//
+// Kept apart from the app (AgyApart, off unless the user turns it on), agy
+// is switched in a file of its own instead, and nothing of this touches
+// the app (agy_apart.go).
 
 // agyBusyWindow is how recently a conversation written to counts as a
 // turn under way.
@@ -192,8 +196,12 @@ func agyTurnWithin(window time.Duration, homes ...string) string {
 		homes = append([]string{h}, homes...)
 	}
 	since := time.Now().Add(-window)
+	apps := []string{"antigravity", "antigravity-insiders", "antigravity-cli"}
+	if AgyApart() { // the app's turns are on a sign-in of its own
+		apps = apps[2:]
+	}
 	for _, h := range homes {
-		for _, app := range []string{"antigravity", "antigravity-insiders", "antigravity-cli"} {
+		for _, app := range apps {
 			dir := filepath.Join(h, ".gemini", app, "conversations")
 			es, err := os.ReadDir(dir)
 			if err != nil {
@@ -250,8 +258,9 @@ func agySwitchesKeyring() bool {
 }
 
 // AgyOn is the account agy is signed in to, read from where agy keeps its
-// sign-in (agyKeyringHere: on Windows Credential Manager's
-// gemini:antigravity), which the Antigravity app reads too: "" when none
+// sign-in (agyStoreHere: on Windows Credential Manager's
+// gemini:antigravity, which the Antigravity app reads too, or agy's own
+// file once kept apart from the app, AgyApart): "" when none
 // is stored. where names that store. It is read only with Only switch
 // agy's sign-in on, as magpie reads and writes it then anyway: with it
 // off, "", "", nil. magpie's own list can name another account when agy
@@ -261,7 +270,7 @@ func AgyOn() (email, where string, err error) {
 	if !agySwitchesKeyring() {
 		return "", "", nil
 	}
-	kr, err := agyKeyringHere()
+	kr, err := agyStoreHere()
 	if err != nil {
 		return "", "agy's keyring", err
 	}
@@ -400,6 +409,9 @@ func agyCLIKey(k string) bool { return k == agyCLIID || strings.HasPrefix(k, agy
 
 // switchAgyLogin signs agy in to user, one of agy-cli's accounts.
 func switchAgyLogin(pp plugin.Provider, user string) error {
+	if AgyApart() {
+		return switchAgyApart(pp, user)
+	}
 	agent := pluginAgent(pp)
 	if moved, err := agySettleOwn(agent); err != nil {
 		return err

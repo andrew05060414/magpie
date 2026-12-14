@@ -213,7 +213,7 @@ func agyHold(agent, user string, r AgyRunning, turn, stillOpen bool) *AgyPick {
 	default:
 	}
 	keepAgyPickMade()
-	return &AgyPick{To: user, Waiting: true, App: r.App, PIDs: slices.Clone(r.PIDs), Plugin: slices.Clone(r.Plugin), Turn: turn, StillOpen: stillOpen, Quits: AgyAppQuit != nil}
+	return &AgyPick{To: user, Waiting: true, App: r.App, PIDs: slices.Clone(r.PIDs), Plugin: slices.Clone(r.Plugin), Turn: turn, StillOpen: stillOpen, Quits: AgyAppQuit != nil && !AgyApart()}
 }
 
 // agyPickWaiting says a pick of the user's is held.
