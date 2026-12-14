@@ -286,7 +286,10 @@ func TestAgyApartSwitchesByItself(t *testing.T) {
 	}{
 		{"on the app's account", "app@x.com", held, room, "b@x.com", ""},
 		{"no sign-in", "", held, room, "b@x.com", ""},
-		{"on the app's account, none with room", "app@x.com", held, SubscriptionQuota{Error: "agy didn't answer"}, "", "none of those is known to have room"},
+		{"on the app's account, none with room", "app@x.com", held, SubscriptionQuota{Error: "agy didn't answer"}, "", "is known to have room"},
+		{"every pool of the one with a reading spent", "app@x.com", held, spent, "", "is known to have room"},
+		{"a reading with no window", "app@x.com", held, SubscriptionQuota{}, "", "is known to have room"},
+		{"one pool of two spent", "app@x.com", held, SubscriptionQuota{Windows: []QuotaWindow{agyPoolWindow("Gemini", 100, soon), agyPoolWindow("Claude", 5, soon)}}, "b@x.com", ""},
 		{"on one spent", "a@x.com", spent, room, "b@x.com", ""},
 		{"on one with room", "a@x.com", room, room, "", ""},
 	} {
@@ -321,6 +324,100 @@ func TestAgyApartSwitchesByItself(t *testing.T) {
 				t.Fatalf("why not: %q, want %q", why, c.why)
 			}
 		})
+	}
+}
+
+// Switch by itself passes over an account with no copy of its own to
+// give, first in the order and with room, for the next that has one.
+func TestAgyApartPassesOverOneWithNoCopy(t *testing.T) {
+	soon := time.Now().Add(3 * time.Hour)
+	room := SubscriptionQuota{Windows: []QuotaWindow{agyPoolWindow("Gemini", 5, soon)}}
+	_, file := agyApartWorld(t)
+	if err := os.Remove(agyTokenFile(agyAccountHome(agyKeptID("a@x.com")))); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetAutoSwitch(agyCLIID, true); err != nil {
+		t.Fatal(err)
+	}
+	agyUsage(t, map[string]SubscriptionQuota{"a@x.com": room, "b@x.com": room})
+	if to, _, err := SwitchAgyWhenSpent(context.Background()); err != nil || to != "b@x.com" {
+		t.Fatalf("SwitchAgyWhenSpent = %q, %v", to, err)
+	}
+	if s, _ := agyParse(agyGot(t, file)); s.Email != "b@x.com" {
+		t.Fatalf("agy's file holds %q", s.Email)
+	}
+}
+
+// An account listed as agy's own whose one sign-in is in agy's file, as a
+// switch leaves it where agy and the app share that file, is given a copy
+// before it is written over, and can be switched back to. One whose copy
+// is another sign-in has the one in the file kept aside.
+func TestAgyApartKeepsTheOnlyCopyOfAListedAccount(t *testing.T) {
+	w, file := agyApartWorld(t)
+	kept := agyTokenFile(agyAccountHome(agyKeptID("a@x.com")))
+	if err := os.Remove(kept); err != nil {
+		t.Fatal(err)
+	}
+	only := agyValue("a@x.com", "ra-only", "acc-a", time.Now().Add(time.Hour))
+	agyPut(t, file, only)
+	if err := SwitchLogin(agyCLIID, "b@x.com"); err != nil {
+		t.Fatal(err)
+	}
+	if got := agyGot(t, kept); got != only {
+		t.Fatalf("a's copy: %s", got)
+	}
+	w.googleUp.Store(false)
+	if err := SwitchLogin(agyCLIID, "a@x.com"); err != nil {
+		t.Fatalf("back to a: %v", err)
+	}
+	if s, _ := agyParse(agyGot(t, file)); s.refreshToken() != "ra-only" {
+		t.Fatalf("agy's file holds %+v", s)
+	}
+
+	w.googleUp.Store(true)
+	newer := agyValue("a@x.com", "ra-newer", "acc-a", time.Now().Add(time.Hour))
+	agyPut(t, file, newer)
+	if err := SwitchLogin(agyCLIID, "b@x.com"); err != nil {
+		t.Fatal(err)
+	}
+	if agyGot(t, agyFileBackupPath()) != newer || agyGot(t, kept) != only {
+		t.Fatal("a sign-in of a's that differs from its copy wasn't kept aside")
+	}
+}
+
+// A pick held while agy runs was for agy alone: agy joined to the app
+// again before agy quits drops it, and the app's sign-in isn't written.
+func TestAgyApartHeldPickDroppedWhenJoinedAgain(t *testing.T) {
+	_, file := agyApartWorld(t)
+	was := agyGot(t, file)
+	agyRunning(t, agyTheApp, proc.Kin{PID: 20, PPID: 1, Args: "/u/bin/agy chat"})
+	if pick, err := SwitchLoginHow(agyCLIID, "b@x.com"); err != nil || pick == nil || !pick.Waiting || pick.App || pick.Quits {
+		t.Fatalf("the pick: %+v, %v", pick, err)
+	}
+	if err := SetAgyApart(false); err != nil {
+		t.Fatal(err)
+	}
+	agyRunning(t)
+	retryAgyPick(context.Background())
+	if agyPickWaiting() {
+		t.Fatal("the pick is still held")
+	}
+	if agyGot(t, file) != was || !AgySwitchedAt().IsZero() {
+		t.Fatal("the switch was made")
+	}
+
+	// kept apart throughout, it is made once agy has quit
+	if err := SetAgyApart(true); err != nil {
+		t.Fatal(err)
+	}
+	agyRunning(t, agyTheApp, proc.Kin{PID: 20, PPID: 1, Args: "/u/bin/agy chat"})
+	if pick, err := SwitchLoginHow(agyCLIID, "b@x.com"); err != nil || pick == nil || !pick.Waiting {
+		t.Fatalf("the second pick: %+v, %v", pick, err)
+	}
+	agyRunning(t, agyTheApp)
+	retryAgyPick(context.Background())
+	if s, _ := agyParse(agyGot(t, file)); agyPickWaiting() || s.Email != "b@x.com" {
+		t.Fatalf("still held %v, agy's file holds %q", agyPickWaiting(), s.Email)
 	}
 }
 

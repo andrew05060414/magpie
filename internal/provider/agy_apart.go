@@ -40,11 +40,13 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -113,9 +115,9 @@ func agyStoreHere() (agyKeyring, error) {
 	return agyFileStore{path: agyTokenFile(home)}, nil
 }
 
-// agyFileBackupPath keeps the sign-in agy's file held that is none of
-// magpie's accounts', when a switch writes over it: it may be the only
-// copy.
+// agyFileBackupPath keeps the sign-in agy's file held that no account of
+// magpie's has a copy of, when a switch writes over it: it may be the
+// only one (agyKeepReplaced).
 func agyFileBackupPath() string { return filepath.Join(settings.Dir(), "agy-file-backup.json") }
 
 // switchAgyApart signs agy in to user, one of agy-cli's accounts, in agy's
@@ -124,32 +126,13 @@ func agyFileBackupPath() string { return filepath.Join(settings.Dir(), "agy-file
 func switchAgyApart(pp plugin.Provider, user string) error {
 	agent := pluginAgent(pp)
 	ls := pluginSide(pp)
-	key := ""
-	for _, l := range ls {
-		if strings.EqualFold(l.User, user) {
-			key = l.saved.Home
-			break
-		}
-	}
 	auths, err := plugin.AuthEntries()
 	if err != nil {
 		return err
 	}
-	raw, ok := auths[key]
-	if !ok {
-		return fmt.Errorf("no %s account %q", pp.Name, user)
-	}
-	email, homeID := agyAuthOf(raw)
-	if email == "" {
-		email = user
-	}
-	if homeID == "" {
-		// agy's own while it was on the keyring: the plugin's copy of it
-		homeID = agyKeptID(email)
-	}
-	home := agyAccountHome(homeID)
-	if home == "" {
-		return fmt.Errorf("%s's sign-in names no home magpie knows", user)
+	email, file, err := agyCopyOf(ls, auths, user)
+	if err != nil {
+		return err
 	}
 	st, err := agyStoreHere()
 	if err != nil {
@@ -185,13 +168,9 @@ func switchAgyApart(pp plugin.Provider, user string) error {
 	if err != nil {
 		return err
 	}
-	file := agyFileStore{path: agyTokenFile(home)}
-	cur, err := file.Read()
+	cur, err := agyCopyRead(file, email, user)
 	if err != nil {
-		return fmt.Errorf("%s has no sign-in magpie can read in a home of its own; sign in to it again; nothing was changed", user)
-	}
-	if s, err := agyParse(cur); err != nil || s.Email != "" && !strings.EqualFold(s.Email, email) {
-		return fmt.Errorf("%s's home holds another account's sign-in; nothing was changed", user)
+		return err
 	}
 	ctx, cancel := context.WithTimeout(ViaLogin(context.Background(), agyCLIID, user), 30*time.Second)
 	defer cancel()
@@ -205,10 +184,8 @@ func switchAgyApart(pp plugin.Provider, user string) error {
 			return err
 		}
 	}
-	// what agy had, unless it is an account of magpie's, whose home has it:
-	// a switch between two of those leaves the copy kept before alone
-	if live != "" && !agyAmong(ls, old.Email) {
-		if err := writePrivateQuiet(agyFileBackupPath(), []byte(live)); err != nil {
+	if live != "" {
+		if err := agyKeepReplaced(ls, auths, old, live); err != nil {
 			return fmt.Errorf("magpie couldn't keep a copy of agy's sign-in first; nothing was changed (%v)", err)
 		}
 	}
@@ -246,14 +223,105 @@ func switchAgyApart(pp plugin.Provider, user string) error {
 	return nil
 }
 
-// agyAmong says email is one of agy-cli's accounts ls.
-func agyAmong(ls []sideLogin, email string) bool {
+// agyCopyOf is the email of user, one of agy-cli's accounts ls, and the
+// file its own copy of its sign-in is in, there or not: its home's, or,
+// for agy's own while agy was on the keyring, the one the plugin keeps
+// (agyKeptID).
+func agyCopyOf(ls []sideLogin, auths map[string]json.RawMessage, user string) (email string, file agyFileStore, err error) {
 	for _, l := range ls {
-		if strings.EqualFold(strings.TrimSpace(l.User), email) {
-			return true
+		raw, ok := auths[l.saved.Home]
+		if !ok || !strings.EqualFold(l.User, user) {
+			continue
+		}
+		email, id := agyAuthOf(raw)
+		if email == "" {
+			email = user
+		}
+		if id == "" {
+			id = agyKeptID(email)
+		}
+		home := agyAccountHome(id)
+		if home == "" {
+			return "", file, fmt.Errorf("%s's sign-in names no home magpie knows", user)
+		}
+		return email, agyFileStore{path: agyTokenFile(home)}, nil
+	}
+	return "", file, fmt.Errorf("no Antigravity CLI account %q", user)
+}
+
+// agyCopyRead is the sign-in in file, user's own copy, refused when there
+// is none or it is another account's.
+func agyCopyRead(file agyFileStore, email, user string) (string, error) {
+	cur, err := file.Read()
+	if err != nil {
+		return "", fmt.Errorf("%s has no sign-in magpie can read in a home of its own; sign in to it again; nothing was changed", user)
+	}
+	if s, err := agyParse(cur); err != nil || s.Email != "" && !strings.EqualFold(s.Email, email) {
+		return "", fmt.Errorf("%s's home holds another account's sign-in; nothing was changed", user)
+	}
+	return cur, nil
+}
+
+// agyKeepReplaced keeps live, the sign-in old that a switch is about to
+// write over. Being listed is no copy: an account a switch put in this
+// file before agy was kept apart (Linux with no keyring, where the two
+// share it) was left with no home. One of agy-cli's whose own copy is the
+// same sign-in needs nothing; one with no copy is given it, where a
+// switch back reads it (agyCopyOf); any other goes to agyFileBackupPath.
+func agyKeepReplaced(ls []sideLogin, auths map[string]json.RawMessage, old agyStored, live string) error {
+	if _, file, err := agyCopyOf(ls, auths, old.Email); err == nil {
+		cur, err := file.Read()
+		if errors.Is(err, errAgyNoEntry) {
+			return file.Write(live)
+		}
+		if s, perr := agyParse(cur); err == nil && perr == nil && strings.EqualFold(s.Email, old.Email) && s.refreshToken() == old.refreshToken() {
+			return nil
 		}
 	}
-	return false
+	return writePrivateQuiet(agyFileBackupPath(), []byte(live))
+}
+
+// agyWithCopies is those of users, agy-cli's accounts, a switch can sign
+// agy in to while it is kept apart: each with a copy of its own to give.
+// One with none is passed over, so that it doesn't keep magpie from the
+// next.
+func agyWithCopies(users []string) []string {
+	pp, ok := PluginOf(agyCLIID)
+	auths, err := plugin.AuthEntries()
+	if !ok || err != nil {
+		return nil
+	}
+	ls := pluginSide(pp)
+	return slices.DeleteFunc(slices.Clone(users), func(user string) bool {
+		email, file, err := agyCopyOf(ls, auths, user)
+		if err == nil {
+			_, err = agyCopyRead(file, email, user)
+		}
+		return err != nil
+	})
+}
+
+// agyAnyRoom says q shows room for an agy whose model isn't known: read,
+// not spent outright, and a pool below share, or, with no pools told
+// apart, a window of the whole account's.
+func agyAnyRoom(q SubscriptionQuota, share float64, caps WindowCaps, now time.Time) bool {
+	past, all := agyPoolsPast(q, share, caps, now)
+	if q.Error != "" || all {
+		return false
+	}
+	pools, whole := false, false
+	for _, w := range q.Windows {
+		switch {
+		case w.Model != "" || w.Family != "" || w.Text:
+		case w.Pool == "":
+			whole = true
+		case !slices.Contains(past, w.Pool):
+			return true
+		default:
+			pools = true
+		}
+	}
+	return whole && !pools
 }
 
 // agyFirstWithRoom is nextAgyLogin for an agy kept apart from the app and
@@ -265,11 +333,11 @@ func agyFirstWithRoom(ctx context.Context, on string, spares []string) (from, to
 	now := time.Now()
 	u := someLoginUsage(agySwitchReading(ctx), agyCLIID, spares...)
 	for _, user := range spares {
-		if q, known := u[user]; known && agyHasRoom(q, nil, share, AccountCapsOf(agyCLIID, user), now) {
+		if q, known := u[user]; known && agyAnyRoom(q, share, AccountCapsOf(agyCLIID, user), now) {
 			return on, user, true, ""
 		}
 	}
-	return "", "", false, fmt.Sprintf("agy is signed in to %s, none of agy-cli's accounts in magpie, and none of those is known to have room", firstNonEmpty(on, "no account"))
+	return "", "", false, fmt.Sprintf("agy is signed in to %s, none of agy-cli's accounts in magpie, and none of those with a sign-in of its own to copy is known to have room", firstNonEmpty(on, "no account"))
 }
 
 // agySwitchWhy is why magpie switches agy off from by itself, for the log.

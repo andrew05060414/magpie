@@ -295,6 +295,9 @@ func nextAgyLogin(ctx context.Context) (from, to string, ok bool, why string) {
 			spares = append(spares, l.User)
 		}
 	}
+	if apart {
+		spares = agyWithCopies(spares)
+	}
 	if from == "" && apart {
 		return agyFirstWithRoom(ctx, s.On, spares)
 	}
@@ -367,6 +370,7 @@ var agyPending struct {
 	from, to string
 	agent    string
 	picked   bool
+	apart    bool       // picked with agy kept apart from the app (AgyApart)
 	said     bool       // its wait was logged
 	running  AgyRunning // what it waits for
 	turn     bool       // and a turn under way

@@ -207,6 +207,7 @@ func agyHold(agent, user string, r AgyRunning, turn, stillOpen bool) *AgyPick {
 	}
 	agyPending.agent, agyPending.from, agyPending.to = agent, from, user
 	agyPending.picked, agyPending.said, agyPending.running, agyPending.turn = true, true, r, turn
+	agyPending.apart = AgyApart()
 	agyPending.Unlock()
 	select {
 	case agyWake <- struct{}{}:
@@ -310,13 +311,20 @@ func retryAgyPick(ctx context.Context) {
 	agyRetry.Lock()
 	defer agyRetry.Unlock()
 	agyPending.Lock()
-	agent, to, picked := agyPending.agent, agyPending.to, agyPending.picked
+	agent, to, picked, apart := agyPending.agent, agyPending.to, agyPending.picked, agyPending.apart
 	agyPending.Unlock()
 	if !picked {
 		return
 	}
 	if p, err := Find(agyCLIID); err == nil && !p.SwitchOnly {
 		log.Printf("agy: the switch to %s is dropped: Only switch agy's sign-in is off", to)
+		agyPickDone()
+		return
+	}
+	if apart != AgyApart() {
+		// picked for agy alone, it would now move the Antigravity app too,
+		// or the other way round: the user picks again
+		log.Printf("agy: the switch to %s is dropped: agy was kept apart from the Antigravity app, or joined to it again, since it was picked", to)
 		agyPickDone()
 		return
 	}
