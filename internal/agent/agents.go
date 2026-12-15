@@ -90,16 +90,22 @@ func init() {
 	// and when magpie's list is named for the Codex app after its
 	// app-servers started, which list Codex's models alone till then
 	provider.CodexAppDesk = func() time.Time {
-		home, _ := homes()
+		// homes' XDG_CONFIG_HOME isn't wanted here
+		home, _ := os.UserHomeDir()
 		// asked every 3s too: DeskAt is zero with no list named for the
 		// app (codex.desk_at, or codex.own_at with magpie Codex's provider)
 		// or no catalog in Codex's config, and a profile's agent has none,
-		// so the agent isn't built for those
+		// so the agent isn't built for those. The stash is looked at once
+		// for its three keys, and shared, not copied: each look finds
+		// stash.json through the environment, which allocates on Windows,
+		// and codexProfileOnly's stashLoad reads and copies it whole; and
+		// with no profile the config is config.toml, not codexConfigAt's
+		// second look (#10060)
 		at := here(home)
-		if codexProfileOnly(at) || stashShared()[at.key("codex.desk_at")] == "" && stashShared()[at.key("codex.own_at")] == "" {
+		if s := stashShared(); s[at.key(codexScopeKey)] == "profile" || s[at.key("codex.desk_at")] == "" && s[at.key("codex.own_at")] == "" {
 			return time.Time{}
 		}
-		if c, _ := edit.GetTOMLTop(codexConfigAt(at), "model_catalog_json"); c == "" {
+		if c, _ := edit.GetTOMLTop(filepath.Join(at.codexHome(), "config.toml"), "model_catalog_json"); c == "" {
 			return time.Time{}
 		}
 		a := codex(home)
