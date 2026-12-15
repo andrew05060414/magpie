@@ -45,7 +45,7 @@ test("nested user skill groups (Parent / Child) render under one parent card wit
       instructions: { agents: [], sets: [] }, servers: [], foundServers: [], projects: [], foundSkills: [], problems: [],
       skills: [
         { name: "frontend-design", kind: "github", icon: "/api/icon?name=anthropic", source: "https://github.com/anthropics/skills/tree/HEAD/skills/frontend-design", description: "d", agents: ["claude"] },
-        { name: "modern-web-guidance", kind: "github", source: "https://github.com/GoogleChrome/modern-web-guidance/tree/HEAD/skills/modern-web-guidance", description: "d", agents: ["claude"] },
+        { name: "modern-web-guidance", kind: "github", icon: "/api/icon?name=google", source: "https://github.com/GoogleChrome/modern-web-guidance/tree/HEAD/skills/modern-web-guidance", description: "d", agents: ["claude"] },
         { name: "impeccable", kind: "folder", source: `${HOME}/skills/impeccable`, description: "d", agents: ["claude"] },
         { name: "other-skill", kind: "folder", source: `${HOME}/skills/other-skill`, description: "d", agents: ["claude"] },
       ],
@@ -72,9 +72,15 @@ test("nested user skill groups (Parent / Child) render under one parent card wit
   const subs = await v.locator(".lib-subhead").evaluateAll((hs) => hs.map((h) => [h.querySelector(".name").textContent, h.querySelector(".sub").textContent]));
   assert.deepEqual(subs, [["Anthropic", "1"], ["Google", "2"]]);
 
-  // Subheading has Rename & Ungroup buttons; clicking Ungroup removes that subgroup only
+  // a part shows its skills' avatar only when every skill in it has that
+  // one: Google's mixes an icon with a folder skill, so it gets the plain mark
   const firstSub = v.locator(".lib-subhead").first();
   assert.equal(await firstSub.locator(".lib-logo").count(), 1);
+  const mixed = v.locator(".lib-subhead").nth(1);
+  assert.equal(await mixed.locator(".lib-logo").count(), 0);
+  assert.equal(await mixed.locator(".lib-glyph").count(), 1);
+
+  // Subheading has Rename & Ungroup buttons; clicking Ungroup removes that subgroup only
   assert.equal(await firstSub.locator(".lib-grouprename").count(), 1);
   await firstSub.locator(".lib-ungroup").click();
   await page.waitForFunction(() => document.querySelectorAll("#view-library .lib-subhead").length === 1);
