@@ -1,0 +1,94 @@
+package library
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// A hook that runs a program with args goes to Claude Code as its exec
+// form (command + args, no shell between); an agent that runs a command
+// line through its shell isn't given it, and says why. A Windows command
+// line goes to Codex as its own commandWindows.
+func TestHooksExecFormAndWindowsCommand(t *testing.T) {
+	h := sandbox(t)
+	settings := filepath.Join(h, ".claude/settings.json")
+	codexHooks := filepath.Join(h, ".codex/hooks.json")
+
+	ok(t)(SaveHook("", Hook{Name: "guard", Event: "claude:PreToolUse", Matcher: "Bash|Read", Command: "D:/bin/hookc.exe",
+		Args: []string{"pre_tool_dispatch.py", "--host", "claude"}, Timeout: 5, Agents: []string{"claude"}}))
+	if got := hooksOf(t, settings, "PreToolUse"); len(got) != 1 ||
+		got[0] != `{"hooks":[{"args":["pre_tool_dispatch.py","--host","claude"],"command":"D:/bin/hookc.exe","timeout":5,"type":"command"}],"matcher":"Bash|Read"}` {
+		t.Errorf("claude PreToolUse: %v", got)
+	}
+
+	res, err := SaveHook("", Hook{Name: "stop", Event: "turn-end", Command: "python.exe", Args: []string{"lang.py"},
+		Agents: []string{"claude", "codex"}})
+	if err != nil || len(res.Problems) != 1 || res.Problems[0].Agent != "codex" || !strings.Contains(res.Problems[0].Error, "args") {
+		t.Fatalf("saved with args for codex: %v %+v", err, res)
+	}
+	if got := hooksOf(t, settings, "Stop"); len(got) != 1 || got[0] != `{"hooks":[{"args":["lang.py"],"command":"python.exe","type":"command"}]}` {
+		t.Errorf("claude Stop: %v", got)
+	}
+	if got := hooksOf(t, codexHooks, "Stop"); len(got) != 0 {
+		t.Errorf("codex was given a hook with args, which it would run without them: %v", got)
+	}
+	ok(t)(HookAgents("stop", []string{"claude"}))
+
+	ok(t)(SaveHook("", Hook{Name: "post", Event: "codex:PostToolUse", Matcher: "*", Command: `python3 "post.py" --host codex`,
+		CommandWindows: "D:/bin/hookc.exe post.py --host codex", Agents: []string{"codex"}}))
+	if got := hooksOf(t, codexHooks, "PostToolUse"); len(got) != 1 ||
+		got[0] != `{"hooks":[{"command":"python3 \"post.py\" --host codex","commandWindows":"D:/bin/hookc.exe post.py --host codex","type":"command"}],"matcher":"*"}` {
+		t.Errorf("codex PostToolUse: %v", got)
+	}
+	if _, err := SaveHook("", Hook{Name: "both", Event: "turn-end", Command: "x", Args: []string{"y"}, CommandWindows: "z"}); err == nil {
+		t.Error("a hook with args and a Windows command line was kept")
+	}
+}
+
+// A hook the user wrote in exec form, or with Codex's commandWindows, is
+// brought in as it is: the file isn't changed, and the library's hook
+// runs the same program.
+func TestFoundExecHooksBroughtIn(t *testing.T) {
+	h := sandbox(t)
+	settings := filepath.Join(h, ".claude/settings.json")
+	mine := `{"hooks":{"PostToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"D:/bin/hookc.exe","args":["post.py","--host","claude"],"timeout":5}]}]}}`
+	write(t, settings, mine)
+	codexHooks := filepath.Join(h, ".codex/hooks.json")
+	codexMine := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"python3 lang.py","commandWindows":"py lang.py"}]}]}}`
+	write(t, codexHooks, codexMine)
+
+	fs := foundHooks(t)
+	cl, cx := foundBy(fs, "claude", "D:/bin/hookc.exe post.py --host claude"), foundBy(fs, "codex", "python3 lang.py")
+	if cl == nil || cl.Hook == nil || cx == nil || cx.Hook == nil {
+		t.Fatalf("found: %+v", fs)
+	}
+	ok(t)(ImportHooks([]string{cl.Key, cx.Key}))
+	if got := read(t, settings); got != mine {
+		t.Errorf("bringing it in changed claude's file:\n%s", got)
+	}
+	if got := read(t, codexHooks); got != codexMine {
+		t.Errorf("bringing it in changed codex's file:\n%s", got)
+	}
+	v, _ := Read(nil)
+	if len(v.Hooks) != 2 {
+		t.Fatalf("library hooks: %+v", v.Hooks)
+	}
+	for _, hv := range v.Hooks {
+		switch hv.Command {
+		case "D:/bin/hookc.exe":
+			if strings.Join(hv.Args, " ") != "post.py --host claude" || hv.Event != "claude:PostToolUse" {
+				t.Errorf("claude's: %+v", hv.Hook)
+			}
+		case "python3 lang.py":
+			if hv.CommandWindows != "py lang.py" {
+				t.Errorf("codex's: %+v", hv.Hook)
+			}
+		default:
+			t.Errorf("hook: %+v", hv.Hook)
+		}
+	}
+	if len(v.FoundHooks) != 0 {
+		t.Errorf("still found: %+v", v.FoundHooks)
+	}
+}
