@@ -1015,6 +1015,7 @@ input.lib-setname.lib-routername { width: min(220px, 100%); }
 /* a part of a group: midway between the group head (--card-2) and its rows (--card) */
 .lib-vl > .row.lib-subhead { height: 36px; min-height: 0; padding: 0 10px 0 14px; gap: 6px; --lib-row-bg: color-mix(in srgb, var(--card-2) 45%, var(--card)); }
 .lib-subhead { background: var(--card-2); background: color-mix(in srgb, var(--card-2) 45%, var(--card)); }
+.lib-subhead .lib-logo { width: 18px; height: 18px; border-radius: 5px; flex: none; }
 .lib-subhead .name { font-size: 11.5px; font-weight: calc(500 + var(--ui-shift, 0)); color: var(--muted); }
 .lib-subhead .name.mono { font: var(--code-style, normal) calc(500 + var(--code-shift, 0)) 11.5px var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); color: var(--muted); }
 .lib-subhead .sub { margin: 0; font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
