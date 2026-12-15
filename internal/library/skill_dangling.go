@@ -122,10 +122,13 @@ func (l *Library) dropRemovedByCLI() bool {
 	}
 	// the folder is gone, so the stamp is only for edits left in copies
 	stamp := time.Now().Format("2006-01-02_15-04-05.000")
+	dropped := false
 	for _, name := range gone {
 		if _, err := removeSkillHow(l, name, stamp, false); err != nil {
 			log.Printf("library: %s, removed by the skills CLI, stays: %v", name, err)
+			continue
 		}
+		dropped = true
 	}
-	return len(gone) > 0
+	return dropped
 }

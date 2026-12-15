@@ -36,7 +36,12 @@ func (l *Library) blocked(p string) bool {
 // takeEdits takes into the library the newest edit made in an agent's copy
 // of each of its skills, before the sync gives the library's to the agents.
 func (l *Library) takeEdits(targets []*Target, res *Result) {
+	stamp := time.Now().Format("2006-01-02_15-04-05.000")
 	failed := func(agent, name, p string, err error) {
+		// a project's that can't be read is said by its sync
+		if agent == "project" {
+			return
+		}
 		res.fail(agent, "skill:"+name, err)
 		if l.blockedSkills == nil {
 			l.blockedSkills = map[string]bool{}
@@ -45,6 +50,13 @@ func (l *Library) takeEdits(targets []*Target, res *Result) {
 	}
 	for _, s := range l.Skills {
 		lib := realDir(skillDir(s.Name))
+		// One whose source is gone is given to no agent, and its copies go
+		// with this sync: what was edited in them is kept first, and the
+		// library's folder is never written to.
+		if s.Dangling {
+			l.keepGoneEdits(s, lib, targets, stamp, failed)
+			continue
+		}
 		if l.libHash(s.Name) == "" {
 			continue
 		}
@@ -53,7 +65,7 @@ func (l *Library) takeEdits(targets []*Target, res *Result) {
 		edits := l.editedCopies(s, lib, targets, func(t *Target) bool {
 			a := l.Applied[t.Agent.ID]
 			return s.gives(t.Agent.ID) || a != nil && slices.Contains(a.Skills, s.Name)
-		}, failed)
+		}, false, failed)
 		if len(edits) == 0 {
 			continue
 		}
@@ -127,8 +139,11 @@ type skillEdit struct {
 // editedCopies is the copies magpie made of s, in the folders of the
 // targets given says to look in, in ~/.agents/skills and in projects,
 // that changed since and hold other than the library's at lib. failed
-// hears of one that couldn't be scanned.
-func (l *Library) editedCopies(s *Skill, lib string, targets []*Target, given func(*Target) bool, failed func(agent, name, p string, err error)) []skillEdit {
+// hears of one that couldn't be scanned. With byContent a copy is judged
+// by what is in it, never by its time (a tool that keeps the times of
+// what it writes, cp -p, leaves an edit looking untouched): for a copy
+// about to go, which no later sync will read again.
+func (l *Library) editedCopies(s *Skill, lib string, targets []*Target, given func(*Target) bool, byContent bool, failed func(agent, name, p string, err error)) []skillEdit {
 	var edits []skillEdit
 	seen := map[string]bool{}
 	for _, t := range targets {
@@ -153,17 +168,21 @@ func (l *Library) editedCopies(s *Skill, lib string, targets []*Target, given fu
 		if !ok {
 			continue
 		}
-		at, err := changedAt(p)
-		if err != nil {
-			failed(t.Agent.ID, s.Name, p, err)
-			continue
-		}
-		if !at.After(made) {
-			if l.untouched == nil {
-				l.untouched = map[string]bool{}
+		var at time.Time
+		if !byContent {
+			var err error
+			at, err = changedAt(p)
+			if err != nil {
+				failed(t.Agent.ID, s.Name, p, err)
+				continue
 			}
-			l.untouched[p] = true
-			continue
+			if !at.After(made) {
+				if l.untouched == nil {
+					l.untouched = map[string]bool{}
+				}
+				l.untouched[p] = true
+				continue
+			}
 		}
 		if sameAsLibrary(p, lib) {
 			continue
@@ -172,7 +191,8 @@ func (l *Library) editedCopies(s *Skill, lib string, targets []*Target, given fu
 	}
 	// a copy outside an agent's own folder: an edit made there is the
 	// library's to take as one in an agent's copy is
-	// (a project's that can't be read is said by its sync, as one)
+	// (a project's that can't be read is said by its sync, and failed
+	// hears of it all the same)
 	other := func(agent, p string) {
 		if seen[realDir(p)] || !ours(p, s.Name) || linked(p) {
 			return
@@ -182,13 +202,15 @@ func (l *Library) editedCopies(s *Skill, lib string, targets []*Target, given fu
 		if !ok {
 			return
 		}
-		at, err := changedAt(p)
+		var at time.Time
+		var err error
+		if !byContent {
+			at, err = changedAt(p)
+		}
 		switch {
 		case err != nil:
-			if agent != "project" {
-				failed(agent, s.Name, p, err)
-			}
-		case !at.After(made):
+			failed(agent, s.Name, p, err)
+		case !byContent && !at.After(made):
 			if l.untouched == nil {
 				l.untouched = map[string]bool{}
 			}
@@ -243,7 +265,7 @@ func (l *Library) keepEdits(s *Skill, stamp string) error {
 	}
 	var errs []error
 	edits := l.editedCopies(s, realDir(skillDir(s.Name)), l.removing, func(*Target) bool { return true },
-		func(_, _, p string, err error) { errs = append(errs, fmt.Errorf("could not read %s: %w", p, err)) })
+		true, func(_, _, p string, err error) { errs = append(errs, fmt.Errorf("could not read %s: %w", p, err)) })
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
@@ -254,11 +276,50 @@ func (l *Library) keepEdits(s *Skill, stamp string) error {
 		}
 		return fmt.Errorf("%s was changed in %s and the library hasn't taken the change: run `magpie library sync` first, or remove it keeping a backup", s.Name, strings.Join(at, ", "))
 	}
+	return keepCopies(edits, s.Name, stamp)
+}
+
+// keepGoneEdits keeps aside the copies of a skill whose source is gone
+// that were edited, for the sync that takes the copies out. One that can't
+// be scanned or kept stays where it is (blocked), and is tried again.
+func (l *Library) keepGoneEdits(s *Skill, lib string, targets []*Target, stamp string, failed func(agent, name, p string, err error)) {
+	edits := l.editedCopies(s, lib, targets, func(t *Target) bool {
+		a := l.Applied[t.Agent.ID]
+		return a != nil && slices.Contains(a.Skills, s.Name)
+	}, true, failed)
 	for _, e := range edits {
-		base := filepath.Join(BackupDir(), stamp, fileName(e.agent), "skills", s.Name)
+		if err := keepCopies([]skillEdit{e}, s.Name, stamp); err != nil {
+			failed(e.agent, s.Name, e.path, err)
+		}
+	}
+}
+
+// backupTaken is whether a backup already holds something at p. An answer
+// that isn't yes or no is an error: another name wouldn't help, since
+// they all sit in the same folder.
+var backupTaken = func(p string) (bool, error) {
+	_, err := os.Lstat(p)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return false, err
+}
+
+// keepCopies copies each edit to the backups stamped so, beside any kept
+// before under the same name.
+func keepCopies(edits []skillEdit, name, stamp string) error {
+	for _, e := range edits {
+		base := filepath.Join(BackupDir(), stamp, fileName(e.agent), "skills", name)
 		dst := base
 		for i := 2; ; i++ {
-			if _, err := os.Lstat(dst); errors.Is(err, fs.ErrNotExist) {
+			taken, err := backupTaken(dst)
+			if err != nil {
+				return fmt.Errorf("could not keep the edit in %s: %w", e.path, err)
+			}
+			if !taken {
 				break
 			}
 			dst = fmt.Sprintf("%s-%d", base, i)
@@ -266,7 +327,7 @@ func (l *Library) keepEdits(s *Skill, stamp string) error {
 		if err := copyDir(e.path, dst); err != nil {
 			return fmt.Errorf("could not keep the edit in %s: %w", e.path, err)
 		}
-		log.Printf("library: %s's edit of %s is kept at %s as the skill is removed", e.agent, s.Name, dst)
+		log.Printf("library: %s's edit of %s is kept at %s as the skill goes", e.agent, name, dst)
 	}
 	return nil
 }
