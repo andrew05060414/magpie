@@ -9982,7 +9982,9 @@ magpie.plugin("library", (ctx) => {
     chev.append(svg(CHEV_R, 10, 1.7));
     const n = p.skills.length;
     if (picking) head.append(pickAll(hits));
-    const subIcon = p.skills.find((s) => s.icon)?.icon;
+    // the skills' avatar only when every one of them has it: a part of the
+    // user's own mixing sources gets the plain mark, not one skill's author
+    const subIcon = p.skills[0]?.icon && p.skills.every((s) => s.icon === p.skills[0].icon) ? p.skills[0].icon : "";
     const pic = subIcon ? mark(subIcon, GLYPH.skill, p.label) : (p.mine ? glyph(GLYPH.skill) : null);
     const pName = el("span", "name" + (p.mono && p.key ? " mono" : ""), p.label);
     head.append(chev, ...(pic ? [pic] : []), pName,
