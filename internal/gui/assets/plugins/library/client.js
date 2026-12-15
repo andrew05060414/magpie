@@ -7080,6 +7080,8 @@ magpie.plugin("library", (ctx) => {
     if (!ha || ha.no) return ha?.wsl ? t("magpie gives hooks only to agents on this computer, not yet to {agent} in WSL", { agent: a.name }) : t("{agent} has no hooks magpie can write", { agent: a.name });
     const own = h.event?.includes(":") && h.event.split(":")[0];
     if (own && own !== a.id) return t("{event} is {agent}'s own event: only it can run this hook", { event: h.event.slice(own.length + 1), agent: nameOf(own) });
+    // a program run with args: only Claude Code takes one (hooks.go, hookFormWhyNot)
+    if (h.args?.length && a.id !== "claude") return t("{agent} runs a hook's command through its shell: only Claude Code runs a program with args", { agent: a.name });
     // narrowed to starts this agent can't single out: never widened to
     // every start, nor written to match none (hooks.go, startMatcher)
     if (h.event === "session-start" && h.matcher && !(ha.starts || []).includes(startsOf(h.matcher))) {
