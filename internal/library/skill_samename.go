@@ -49,6 +49,9 @@ func sameNameSkills(l *Library) []SameNameSkill {
 			continue
 		}
 		for _, s := range l.Skills {
+			if l.skips(s.Name) {
+				continue
+			}
 			p := skillPath(t, s.Name)
 			if _, err := os.Lstat(p); err != nil {
 				continue
