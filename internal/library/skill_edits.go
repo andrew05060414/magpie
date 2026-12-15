@@ -48,7 +48,12 @@ func (l *Library) takeEdits(targets []*Target, res *Result) {
 		if l.libHash(s.Name) == "" {
 			continue
 		}
-		edits := l.editedCopies(s, lib, targets, func(t *Target) bool { return s.gives(t.Agent.ID) }, failed)
+		// an agent given it, and one unticked whose copy this sync is
+		// about to take out
+		edits := l.editedCopies(s, lib, targets, func(t *Target) bool {
+			a := l.Applied[t.Agent.ID]
+			return s.gives(t.Agent.ID) || a != nil && slices.Contains(a.Skills, s.Name)
+		}, failed)
 		if len(edits) == 0 {
 			continue
 		}
@@ -227,9 +232,10 @@ func (l *Library) editedCopies(s *Skill, lib string, targets []*Target, given fu
 // keepEdits copies to the backups stamped so each copy of s that was
 // edited since magpie made it, before s is removed: the sync after takes
 // the copy out, and takeEdits, finding no skill by then, never sees the
-// edit. Every agent's copy is looked at, ticked or not. Claude Desktop's
-// and OpenMausBot's are kept by their own syncs. With one that can't be
-// scanned or copied it fails, and the skill stays.
+// edit. With no stamp, the user having asked for no backup, such an edit
+// stops the removal instead. Every agent's copy is looked at, ticked or
+// not. Claude Desktop's and OpenMausBot's are kept by their own syncs.
+// With one that can't be scanned or copied it fails, and the skill stays.
 func (l *Library) keepEdits(s *Skill, stamp string) error {
 	if l.removing == nil {
 		all := Targets()
@@ -240,6 +246,13 @@ func (l *Library) keepEdits(s *Skill, stamp string) error {
 		func(_, _, p string, err error) { errs = append(errs, fmt.Errorf("could not read %s: %w", p, err)) })
 	if len(errs) > 0 {
 		return errors.Join(errs...)
+	}
+	if stamp == "" && len(edits) > 0 {
+		var at []string
+		for _, e := range edits {
+			at = append(at, e.path)
+		}
+		return fmt.Errorf("%s was changed in %s and the library hasn't taken the change: run `magpie library sync` first, or remove it keeping a backup", s.Name, strings.Join(at, ", "))
 	}
 	for _, e := range edits {
 		base := filepath.Join(BackupDir(), stamp, fileName(e.agent), "skills", s.Name)
