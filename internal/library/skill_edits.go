@@ -42,6 +42,9 @@ func (l *Library) takeEdits(targets []*Target, res *Result) {
 		l.blockedSkills[realDir(p)] = true
 	}
 	for _, s := range l.Skills {
+		if l.skips(s.Name) {
+			continue
+		}
 		lib := realDir(skillDir(s.Name))
 		if l.libHash(s.Name) == "" {
 			continue

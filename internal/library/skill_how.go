@@ -187,7 +187,7 @@ func (l *Library) behind(targets []*Target) map[string][]string {
 			continue
 		}
 		for _, s := range l.Skills {
-			if !s.gives(t.Agent.ID) {
+			if l.skips(s.Name) || !s.gives(t.Agent.ID) {
 				continue
 			}
 			p := skillPath(t, s.Name)
