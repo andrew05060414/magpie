@@ -164,6 +164,9 @@ type Library struct {
 	// olds are the old copies of skills found in each folder this
 	// change looked in, by skill (skills_old.go)
 	olds map[string]map[string][]string
+	// only are the skills a sync of some skills alone writes
+	// (syncSkillsOnly); nil is every one
+	only map[string]bool
 	// instrFiles are the agents' instructions files as instrFile found
 	// them this change, by path, and instrStats those that are there
 	instrFiles map[string]string
@@ -551,14 +554,28 @@ func changeMCP(f func(l *Library) error) (*Result, error) {
 }
 
 func changeAs(f func(l *Library) error, mcp bool) (*Result, error) {
-	res, err := changeLocked(f, mcp)
+	return changePart(f, changeKind{mcp: mcp})
+}
+
+// changeKind is what a change is to, for the sync after it to write that alone:
+// the MCP servers (changeMCP), or some skills (changeSkills). The zero
+// kind is anything, written whole.
+type changeKind struct {
+	mcp    bool
+	skills bool
+	// scope is the skills a change to skills is to; nil is every one
+	scope map[string]bool
+}
+
+func changePart(f func(l *Library) error, p changeKind) (*Result, error) {
+	res, err := changeLocked(f, p)
 	if res != nil && len(res.dropped) > 0 {
 		ending(res.dropped)
 	}
 	return res, err
 }
 
-func changeLocked(f func(l *Library) error, mcp bool) (*Result, error) {
+func changeLocked(f func(l *Library) error, p changeKind) (*Result, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	l, err := load()
@@ -568,8 +585,12 @@ func changeLocked(f func(l *Library) error, mcp bool) (*Result, error) {
 	// what a subagent's file says first, for f to change that
 	l.followSubagentFiles()
 	var was []byte
-	if mcp {
+	var had map[string]bool
+	switch {
+	case p.mcp:
 		was = l.beyondMCP()
+	case p.skills && l.skillsAlone(p.scope):
+		was, had = l.beyondSkills(p.scope), l.skillNames(p.scope)
 	}
 	if err := f(l); err != nil {
 		return nil, err
@@ -582,9 +603,12 @@ func changeLocked(f func(l *Library) error, mcp bool) (*Result, error) {
 	}
 	pruneServerIcons(l) // a server's own icon it no longer has (server_icon.go)
 	var res *Result
-	if mcp && was != nil && bytes.Equal(was, l.beyondMCP()) {
+	switch {
+	case p.mcp && was != nil && bytes.Equal(was, l.beyondMCP()):
 		res = l.syncMCPOnly()
-	} else {
+	case p.skills && was != nil && bytes.Equal(was, l.beyondSkills(p.scope)) && l.skillsAlone(p.scope) && !l.subagentsLose(had):
+		res = l.syncSkillsOnly(p.scope)
+	default:
 		res = l.sync()
 	}
 	// a plugin given to or taken from an agent with plugins of its own
