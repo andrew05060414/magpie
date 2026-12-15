@@ -177,6 +177,27 @@ func mcpView(res *library.Result) (mcpJSON, error) {
 	return mcpJSON{Part: "mcp", MCP: v, Result: res, Problems: p}, err
 }
 
+// skillsJSON answers a change to some skills alone
+// (library.Result.SkillsOnly): those skills' rows (library.ReadSkills), and
+// the names of those gone from the library, the page keeping the rest it
+// has. Reading the whole page again went through every agent's skill
+// folders, seconds of each tick.
+type skillsJSON struct {
+	Part string `json:"part"` // "skills"
+	*library.SkillsPart
+	Result   *library.Result   `json:"result,omitempty"`
+	Problems []library.Problem `json:"problems"`
+}
+
+func skillsView(res *library.Result) (skillsJSON, error) {
+	lastProblems.Lock()
+	lastProblems.p = res.Standing(lastProblems.p)
+	p := lastProblems.p
+	lastProblems.Unlock()
+	v, err := library.ReadSkills(p, res.SkillsScope())
+	return skillsJSON{Part: "skills", SkillsPart: v, Result: res, Problems: p}, err
+}
+
 func instructionsView(res *library.Result) (instructionsJSON, error) {
 	lastProblems.Lock()
 	// an instruction change wrote only the instructions: the problems the
@@ -1262,10 +1283,12 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			Source      string
 			Paths       []string
 			Names       []string // the skills to update, of those a check found changed; to bring in, of those found in the agents
-			New         []string // by ID, the new skills of a folder taken whole that an update of the skills named takes in with them
-			Server      library.Server
-			Hook        library.Hook   // a hook saved (#1790)
-			Env         library.EnvVar // a variable saved
+			// Items are several skills' agents, set together (skills/agents-batch)
+			Items  []library.SkillAgentUpdate `json:"items"`
+			New    []string                   // by ID, the new skills of a folder taken whole that an update of the skills named takes in with them
+			Server library.Server
+			Hook   library.Hook   // a hook saved (#1790)
+			Env    library.EnvVar // a variable saved
 			// a subagent saved (#2283)
 			Subagent library.Subagent
 			Command  library.Command
@@ -1521,6 +1544,10 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			res, err = library.UpdateSomeSkillsAdding(in.Names, in.New)
 		case "skills/agents":
 			res, err = library.SkillAgents(in.Name, in.Agents)
+		case "skills/agents-batch":
+			// the page's clicks on several rows, made while one was
+			// written, sent together
+			res, err = library.SkillsAgentsBatch(in.Items)
 		case "skills/save":
 			// a skill's file edited in the page, given to its agents again
 			res, err = library.SaveSkillFile(in.Name, in.File, in.Text, in.Was)
@@ -1676,6 +1703,18 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		}
 		if res.MCPOnly() {
 			v, err := mcpView(res)
+			if err != nil {
+				fail(rw, err)
+				return
+			}
+			writeJSON(rw, v)
+			return
+		}
+		// some skills alone written: their rows alone are read back, unless
+		// one taken out went back to its agents, which the page lists as
+		// found
+		if res.SkillsOnly() && !res.WentBack() {
+			v, err := skillsView(res)
 			if err != nil {
 				fail(rw, err)
 				return

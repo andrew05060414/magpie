@@ -911,6 +911,18 @@ magpie.plugin("library", (ctx) => {
   // Rebuild the list from the confirmed choices when the POST reaches the front.
   const chipWrites = [];
   let savedView = null, refused = 0;
+  // A skill row's clicks wait SKILL_BATCH_MS for clicks on other skills'
+  // rows, and those made while a write is out wait for it: every skill
+  // row at the front of the queue then goes in one
+  // skills/agents-batch. Each was a write of every agent's skills of its
+  // own, one after the other, and ten ticks across a page of skills took
+  // minutes to land (Andrew). A skill row whose clicks came back to what
+  // magpie has when it reaches the front isn't sent. onWire is how many
+  // jobs at the front are on their way, which a new click never merges
+  // into; drain is settled once the queue is empty.
+  const SKILL_BATCH_MS = 250;
+  let onWire = 0, flushing = false, batchTimer = 0, drain = null, drainDone = null;
+  const sameSet = (a, b) => [...a].sort().join() === [...b].sort().join();
   function chipView() {
     lib = savedView;
     if (!chipWrites.length) return;
@@ -943,6 +955,7 @@ magpie.plugin("library", (ctx) => {
     job.changes = changes;
     job.apply = (x) => update ? update(x, agents(x)) : agents(x);
     job.resolve = () => agents(item(savedView));
+    job.read = () => read(item(savedView)) || [];
     return writeChips(job);
   }
 
@@ -950,7 +963,7 @@ magpie.plugin("library", (ctx) => {
     // Never edit the request on the wire, or merge across an intervening
     // click on a parent/child. A row sends its final set. In a group the
     // last on/off for each agent wins, independently of the others.
-    for (let i = chipWrites.length - 1; i > 0 && chipWrites[i].key === job.key; i--) {
+    for (let i = chipWrites.length - 1; i >= onWire && chipWrites[i].key === job.key; i--) {
       const prev = chipWrites[i].body;
       if (job.changes) {
         for (const [id, on] of chipWrites[i].changes) if (!job.changes.has(id)) job.changes.set(id, on);
@@ -966,21 +979,74 @@ magpie.plugin("library", (ctx) => {
     chipView();
     taken++;
     refreshChips(job);
-    if (chipWrites.length === 1) return flushChips();
+    paintBusy();
+    if (!drain) drain = new Promise((r) => { drainDone = r; });
+    const settled = drain;
+    if (flushing) return settled;
+    clearTimeout(batchTimer);
+    if (job.path === "skills/agents") batchTimer = setTimeout(flushChips, SKILL_BATCH_MS);
+    else flushChips();
+    return settled;
+  }
+
+  // the rows a queued write will change say they are being saved, and
+  // the rest of the page stays free
+  function paintBusy() {
+    for (const box of page.querySelectorAll(".lib-row > .lib-agents")) {
+      const b = box._binding;
+      if (!b) continue;
+      const busy = chipWrites.some((j) => j.list === b.list && !j.body.dir && (b.names ? b.names.some((n) => j.names.has(n)) : j.names.has(b.name)));
+      if (busy) box.setAttribute("aria-busy", "true"); else box.removeAttribute("aria-busy");
+    }
+  }
+
+  // A skill row whose clicks came back to what magpie has is dropped
+  // unsent; true when it was
+  function dropUnchanged(job) {
+    if (job.path !== "skills/agents" || !job.read || !sameSet(job.resolve(), job.read())) return false;
+    chipWrites.splice(chipWrites.indexOf(job), 1);
+    chipView();
+    taken++;
+    refreshChips(job, true);
+    return true;
   }
 
   async function flushChips() {
+    if (flushing) return;
+    clearTimeout(batchTimer);
+    flushing = true;
+    try { await flushQueue(); } finally {
+      flushing = false;
+      onWire = 0;
+      paintBusy();
+      if (!chipWrites.length && drainDone) { const d = drainDone; drain = drainDone = null; d(); }
+    }
+  }
+
+  async function flushQueue() {
     while (chipWrites.length) {
       const job = chipWrites[0];
+      if (dropUnchanged(job)) continue;
+      // the skill rows after it, each a skill of its own, go with it
+      const batch = [job];
+      for (let i = 1; job.path === "skills/agents" && i < chipWrites.length; i++) {
+        const j = chipWrites[i];
+        if (j.path !== "skills/agents" || !j.resolve || batch.some((b) => b.key === j.key)) break;
+        if (dropUnchanged(j)) { i--; continue; }
+        batch.push(j);
+      }
       let v, recovered;
+      onWire = batch.length;
       try {
-        if (job.resolve) job.body.agents = job.resolve();
-        v = await api("library/" + job.path, job.body);
+        for (const j of batch) if (j.resolve) j.body.agents = j.resolve();
+        v = batch.length === 1
+          ? await api("library/" + job.path, job.body)
+          : await api("library/skills/agents-batch", { items: batch.map((j) => ({ name: j.body.name, agents: j.body.agents })) });
       } catch (e) {
         refused = Date.now();
         // The server may have committed before the reply failed. Keep the
         // queue blocked until we know which choices the next click builds on.
-        if (job.anchor?.classList.contains("open")) closeProtoMenu();
+        if (batch.some((j) => j.anchor?.classList.contains("open"))) closeProtoMenu();
         try { recovered = await api("library"); status(e.message, "err", 6000); }
         catch (readError) {
           status(e.message + " — " + readError.message, "err", 8000);
@@ -991,12 +1057,14 @@ magpie.plugin("library", (ctx) => {
           return;
         }
       }
-      chipWrites.shift();
+      chipWrites.splice(0, batch.length);
+      onWire = 0;
       take(v || recovered);
+      const last = batch[batch.length - 1];
       const next = chipWrites[0];
-      if (v && next?.key === job.key && next.body.on === job.body.on) {
+      if (v && next?.key === last.key && next.body.on === last.body.on) {
         // A double reversal while saving came back to the sent choice.
-        const sent = new Set(job.body.agents);
+        const sent = new Set(last.body.agents);
         if (next.body.names) {
           next.body.agents = next.body.agents.filter((id) => !sent.has(id));
           if (!next.body.agents.length) chipWrites.shift();
@@ -1006,9 +1074,10 @@ magpie.plugin("library", (ctx) => {
         }
         chipView();
       }
-      refreshChips(job, true);
+      for (const j of batch) refreshChips(j, true);
+      paintBusy();
       syncProblems();
-      if (v && Date.now() - refused > 6000 && !chipWrites.length) job.done(v, job.body.agents);
+      if (v && Date.now() - refused > 6000 && !chipWrites.length) last.done(v, last.body.agents);
     }
   }
 
@@ -1092,7 +1161,8 @@ magpie.plugin("library", (ctx) => {
     // moves none
     if (v.part !== "mcp") libSharedAsked = false;
     // A part of the page: the rest stays as last saved, not as previewed.
-    if (v.part) {
+    if (v.part === "skills") v = skillsPart(v);
+    else if (v.part) {
       const keys = v.part === "mcp" ? MCP_PART : ["instructions"], from = v.part === "mcp" ? v.mcp : v;
       const p = { ...savedView, problems: v.problems, result: v.result };
       for (const k of [...keys, "problems"]) {
@@ -1126,6 +1196,23 @@ magpie.plugin("library", (ctx) => {
       drawMarket(kind);
       fetchMarket(kind);
     }
+  }
+  // What a change to some skills alone answers with (library.ReadSkills):
+  // those skills' rows, the names of those gone, and the agents' own skills
+  // by their names; the page keeps the rest as last saved. Reading the
+  // whole page again went through every agent's skill folders, seconds of
+  // each tick.
+  function skillsPart(v) {
+    const was = savedView || {};
+    const fresh = new Map(v.skills.map((s) => [s.name, s])), gone = new Set(v.gone || []);
+    const named = (x) => fresh.has(x.name) || gone.has(x.name);
+    const skills = (was.skills || []).filter((s) => !gone.has(s.name)).map((s) => fresh.get(s.name) || s);
+    for (const s of v.skills) if (!(was.skills || []).some((x) => x.name === s.name)) skills.push(s);
+    const p = { ...was, skills, problems: v.problems, result: v.result,
+      sameNameSkills: [...(was.sameNameSkills || []).filter((x) => !named(x)), ...(v.sameNameSkills || [])].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+      skillGroups: (was.skillGroups || []).map((g) => ({ ...g, skills: g.skills.filter((n) => !gone.has(n)) })).filter((g) => g.skills.length) };
+    for (const k of ["skills", "sameNameSkills", "skillGroups", "problems"]) partAt[k] = taken + 1;
+    return p;
   }
   function patchChips(box, fresh) {
     box._later = null;
