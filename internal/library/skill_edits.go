@@ -14,6 +14,8 @@ package library
 // with the backups, as an agent's own skill is.
 
 import (
+	"errors"
+	"fmt"
 	"io/fs"
 	"log"
 	"os"
@@ -49,112 +51,12 @@ func (l *Library) takeEdits(targets []*Target, res *Result) {
 		if l.libHash(s.Name) == "" {
 			continue
 		}
-		type edit struct {
-			agent, path string
-			at          time.Time
-		}
-		var edits []edit
-		seen := map[string]bool{}
-		for _, t := range targets {
-			if t.Skills == "" || t.indexed() || t.Unreached != nil || !s.gives(t.Agent.ID) {
-				continue
-			}
-			p := skillPath(t, s.Name)
-			// A copy from before Crush's matching folders may hold an edit.
-			if _, err := os.Lstat(p); os.IsNotExist(err) {
-				p = filepath.Join(t.Skills, s.Name)
-			}
-			// an agent in WSL linked to magpie's copy there: an edit made
-			// through the link is in that copy (wsl_skills.go)
-			if t.Store != "" && ours(p, s.Name) && linked(p) {
-				p = filepath.Join(t.Store, s.Name)
-			}
-			if !ours(p, s.Name) || linked(p) || seen[realDir(p)] {
-				continue
-			}
-			seen[realDir(p)] = true
-			made, ok := copiedAt(p)
-			if !ok {
-				continue
-			}
-			at, err := changedAt(p)
-			if err != nil {
-				failed(t.Agent.ID, s.Name, p, err)
-				continue
-			}
-			if !at.After(made) {
-				if l.untouched == nil {
-					l.untouched = map[string]bool{}
-				}
-				l.untouched[p] = true
-				continue
-			}
-			if sameAsLibrary(p, lib) {
-				continue
-			}
-			edits = append(edits, edit{t.Agent.ID, p, at})
-		}
-		// a copy outside an agent's own folder: an edit made there is the
-		// library's to take as one in an agent's copy is
-		// (a project's that can't be read is said by its sync, as one)
-		other := func(agent, p string) {
-			if seen[realDir(p)] || !ours(p, s.Name) || linked(p) {
-				return
-			}
-			seen[realDir(p)] = true
-			made, ok := copiedAt(p)
-			if !ok {
-				return
-			}
-			at, err := changedAt(p)
-			switch {
-			case err != nil:
-				if agent != "project" {
-					failed(agent, s.Name, p, err)
-				}
-			case !at.After(made):
-				if l.untouched == nil {
-					l.untouched = map[string]bool{}
-				}
-				l.untouched[p] = true
-			case !sameAsLibrary(p, lib):
-				edits = append(edits, edit{agent, p, at})
-			}
-		}
-		// An interrupted Crush migration may leave both entries. Read the
-		// older folder too before syncSkills removes it.
-		for _, t := range targets {
-			if baseID(t) != "crush" || t.Skills == "" || t.Unreached != nil || !s.gives(t.Agent.ID) {
-				continue
-			}
-			if old := filepath.Join(t.Skills, s.Name); old != skillPath(t, s.Name) {
-				other(t.Agent.ID, old)
-			}
-		}
-		// the shared copy (#4958), in ~/.agents/skills where no link could
-		// be made (Windows without the right to), before syncShared sets
-		// the stale copy aside. An agent whose own folder that is has had
-		// its copy read above.
-		if !seen[realDir(sharedSkillsDir())] {
-			other("agents", filepath.Join(sharedSkillsDir(), s.Name))
-		}
-		// a project's copies: of a project that takes copies, and those
-		// of an agent that skips a junction (#6610), where a link was
-		// edited in place in the library's own folder
-		for _, p := range l.Projects {
-			for _, f := range append([]*Project{p}, p.Trees...) {
-				for _, e := range f.Placed {
-					if filepath.Base(filepath.FromSlash(e)) == s.Name {
-						other("project", filepath.Join(f.Dir, filepath.FromSlash(e)))
-					}
-				}
-			}
-		}
+		edits := l.editedCopies(s, lib, targets, func(t *Target) bool { return s.gives(t.Agent.ID) }, failed)
 		if len(edits) == 0 {
 			continue
 		}
 		// the newest edit, unless the library changed after it
-		slices.SortStableFunc(edits, func(a, b edit) int { return b.at.Compare(a.at) })
+		slices.SortStableFunc(edits, func(a, b skillEdit) int { return b.at.Compare(a.at) })
 		at, err := changedAt(lib)
 		if err != nil {
 			for _, e := range edits {
@@ -212,6 +114,151 @@ func (l *Library) takeEdits(targets []*Target, res *Result) {
 			}
 		}
 	}
+}
+
+// skillEdit is a copy of a skill changed since magpie made it.
+type skillEdit struct {
+	agent, path string
+	at          time.Time
+}
+
+// editedCopies is the copies magpie made of s, in the folders of the
+// targets given says to look in, in ~/.agents/skills and in projects,
+// that changed since and hold other than the library's at lib. failed
+// hears of one that couldn't be scanned.
+func (l *Library) editedCopies(s *Skill, lib string, targets []*Target, given func(*Target) bool, failed func(agent, name, p string, err error)) []skillEdit {
+	var edits []skillEdit
+	seen := map[string]bool{}
+	for _, t := range targets {
+		if t.Skills == "" || t.indexed() || t.Unreached != nil || !given(t) {
+			continue
+		}
+		p := skillPath(t, s.Name)
+		// A copy from before Crush's matching folders may hold an edit.
+		if _, err := os.Lstat(p); os.IsNotExist(err) {
+			p = filepath.Join(t.Skills, s.Name)
+		}
+		// an agent in WSL linked to magpie's copy there: an edit made
+		// through the link is in that copy (wsl_skills.go)
+		if t.Store != "" && ours(p, s.Name) && linked(p) {
+			p = filepath.Join(t.Store, s.Name)
+		}
+		if !ours(p, s.Name) || linked(p) || seen[realDir(p)] {
+			continue
+		}
+		seen[realDir(p)] = true
+		made, ok := copiedAt(p)
+		if !ok {
+			continue
+		}
+		at, err := changedAt(p)
+		if err != nil {
+			failed(t.Agent.ID, s.Name, p, err)
+			continue
+		}
+		if !at.After(made) {
+			if l.untouched == nil {
+				l.untouched = map[string]bool{}
+			}
+			l.untouched[p] = true
+			continue
+		}
+		if sameAsLibrary(p, lib) {
+			continue
+		}
+		edits = append(edits, skillEdit{t.Agent.ID, p, at})
+	}
+	// a copy outside an agent's own folder: an edit made there is the
+	// library's to take as one in an agent's copy is
+	// (a project's that can't be read is said by its sync, as one)
+	other := func(agent, p string) {
+		if seen[realDir(p)] || !ours(p, s.Name) || linked(p) {
+			return
+		}
+		seen[realDir(p)] = true
+		made, ok := copiedAt(p)
+		if !ok {
+			return
+		}
+		at, err := changedAt(p)
+		switch {
+		case err != nil:
+			if agent != "project" {
+				failed(agent, s.Name, p, err)
+			}
+		case !at.After(made):
+			if l.untouched == nil {
+				l.untouched = map[string]bool{}
+			}
+			l.untouched[p] = true
+		case !sameAsLibrary(p, lib):
+			edits = append(edits, skillEdit{agent, p, at})
+		}
+	}
+	// An interrupted Crush migration may leave both entries. Read the
+	// older folder too before syncSkills removes it.
+	for _, t := range targets {
+		if baseID(t) != "crush" || t.Skills == "" || t.Unreached != nil || !given(t) {
+			continue
+		}
+		if old := filepath.Join(t.Skills, s.Name); old != skillPath(t, s.Name) {
+			other(t.Agent.ID, old)
+		}
+	}
+	// the shared copy (#4958), in ~/.agents/skills where no link could
+	// be made (Windows without the right to), before syncShared sets
+	// the stale copy aside. An agent whose own folder that is has had
+	// its copy read above.
+	if !seen[realDir(sharedSkillsDir())] {
+		other("agents", filepath.Join(sharedSkillsDir(), s.Name))
+	}
+	// a project's copies: of a project that takes copies, and those
+	// of an agent that skips a junction (#6610), where a link was
+	// edited in place in the library's own folder
+	for _, p := range l.Projects {
+		for _, f := range append([]*Project{p}, p.Trees...) {
+			for _, e := range f.Placed {
+				if filepath.Base(filepath.FromSlash(e)) == s.Name {
+					other("project", filepath.Join(f.Dir, filepath.FromSlash(e)))
+				}
+			}
+		}
+	}
+	return edits
+}
+
+// keepEdits copies to the backups stamped so each copy of s that was
+// edited since magpie made it, before s is removed: the sync after takes
+// the copy out, and takeEdits, finding no skill by then, never sees the
+// edit. Every agent's copy is looked at, ticked or not. Claude Desktop's
+// and OpenMausBot's are kept by their own syncs. With one that can't be
+// scanned or copied it fails, and the skill stays.
+func (l *Library) keepEdits(s *Skill, stamp string) error {
+	if l.removing == nil {
+		all := Targets()
+		l.removing = append(all, l.held(all)...)
+	}
+	var errs []error
+	edits := l.editedCopies(s, realDir(skillDir(s.Name)), l.removing, func(*Target) bool { return true },
+		func(_, _, p string, err error) { errs = append(errs, fmt.Errorf("could not read %s: %w", p, err)) })
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+	for _, e := range edits {
+		base := filepath.Join(BackupDir(), stamp, fileName(e.agent), "skills", s.Name)
+		dst := base
+		for i := 2; ; i++ {
+			if _, err := os.Lstat(dst); errors.Is(err, fs.ErrNotExist) {
+				break
+			}
+			dst = fmt.Sprintf("%s-%d", base, i)
+		}
+		if err := copyDir(e.path, dst); err != nil {
+			return fmt.Errorf("could not keep the edit in %s: %w", e.path, err)
+		}
+		log.Printf("library: %s's edit of %s is kept at %s as the skill is removed", e.agent, s.Name, dst)
+	}
+	return nil
 }
 
 // copiedAt is when magpie made the copy at p: its mark's time.
