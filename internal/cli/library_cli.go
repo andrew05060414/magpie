@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,7 +17,7 @@ import (
 	"github.com/yetone/magpie/internal/memory"
 )
 
-const libraryUsage = `magpie library                     what the library gives each agent: instructions, MCP servers, skills
+const libraryUsage = `magpie library                     what the library gives each agent: instructions, MCP servers, skills, hooks
   magpie library sync                write it into the agents again (after one is installed, or edited by hand)
   magpie library instructions        print the shared instructions
   magpie library instructions set <file|->   replace them with a file's text (- for stdin)
@@ -705,8 +706,58 @@ func libraryStatus() error {
 			fmt.Println("   ", muted.Render("off on this computer · magpie library skill on-here "+s.Name))
 		}
 	}
+	printHooks(v, on)
 	fmt.Println(muted.Render("  kept in " + v.Dir + " · magpie library help"))
 	return nil
+}
+
+// printHooks is the Hooks part of magpie library: each hook of the
+// library with what it is for and what it runs, and every hook the agents
+// run that the library doesn't hold, in their own files or a project's,
+// so all of them are seen in one place.
+func printHooks(v *library.View, on func([]string) string) {
+	fmt.Println(bold.Render("Hooks"))
+	if len(v.Hooks) == 0 {
+		fmt.Println(" ", muted.Render("none yet"))
+	}
+	for _, h := range v.Hooks {
+		ev := h.Event
+		if h.Matcher != "" {
+			ev += " · " + h.Matcher
+		}
+		fmt.Printf("  %s %s → %s\n", bold.Render(h.Name), muted.Render(ev), on(h.Agents))
+		if h.Description != "" {
+			fmt.Println("   ", h.Description)
+		}
+		run := h.Command
+		if len(h.Args) > 0 {
+			run = strings.Join(append([]string{h.Command}, h.Args...), " ")
+		}
+		fmt.Println("   ", muted.Render(run))
+		for _, a := range slices.Sorted(maps.Keys(h.Problems)) {
+			fmt.Println("   ", amber.Render("!"), a, muted.Render(h.Problems[a]))
+		}
+	}
+	var found []library.FoundHook
+	for _, f := range v.FoundHooks {
+		if f.Own == "" {
+			found = append(found, f)
+		}
+	}
+	if len(found) > 0 {
+		fmt.Println(" ", muted.Render("in your agents, not in the library:"))
+	}
+	for _, f := range found {
+		ev := f.Event
+		if f.Matcher != "" {
+			ev += " · " + f.Matcher
+		}
+		where := f.File
+		if f.Project != "" {
+			where = "project " + f.Project + ": " + f.File
+		}
+		fmt.Printf("    %s %s %s %s\n", f.Agent, muted.Render(ev), strings.Join(f.Commands, " ; "), muted.Render("("+where+")"))
+	}
 }
 
 // rtkCmd is magpie library rtk …: RTK's hook in each agent.

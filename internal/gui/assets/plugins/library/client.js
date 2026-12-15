@@ -7374,8 +7374,10 @@ magpie.plugin("library", (ctx) => {
     // what it is for, in the user's own words (#2011)
     if (h.description) who.append(el("div", "lib-hookdesc", h.description));
     who.append(el("div", "sub lib-hookev", hookLine(h)));
-    const cmd = el("div", "sub mono lib-hookcmd", h.command);
-    cmd.title = h.command;
+    // a program with args (exec form) shows them after it
+    const run = h.args?.length ? [h.command, ...h.args].join(" ") : h.command;
+    const cmd = el("div", "sub mono lib-hookcmd", run);
+    cmd.title = run;
     who.append(cmd);
     row.append(glyph(GLYPH.hook), who, ...removeAct(() => confirmRemoveHook(h)),
       agentChips(withGone(all, h.agents, "hooks"), h.agents, chipsChange("hooks/agents", h.name, "hooks", (x) => hookRow(x, all)), { problems: h.problems, blocked: hookBlocked(h), all: true }));
@@ -7404,6 +7406,12 @@ magpie.plugin("library", (ctx) => {
     const a = agentOf(f.agent);
     if (a) { const i = agentIcon(a.icon); i.title = a.name; have.append(i); }
     row.append(glyph(GLYPH.hook), who, have);
+    // one of a project's own files: listed so every hook is seen here,
+    // changed in that file (hooks_found.go, projectFoundHooks)
+    if (f.project) {
+      row.append(el("span", "note lib-foundproject", t("In project {dir}: change it in its file", { dir: tilde(f.project) })));
+      return row;
+    }
     const b = button(t("Bring in"), "action", (e, b) => bringInMenu(b, "hooks", [f]));
     if (f.hook) {
       b.title = f.joins ? t("It is {name} of the library: {agent} is ticked for it", { name: f.joins, agent: a?.name || f.agent })
