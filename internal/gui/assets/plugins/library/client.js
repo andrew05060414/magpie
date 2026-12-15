@@ -10225,14 +10225,37 @@ magpie.plugin("library", (ctx) => {
       return grouped[pick].groups;
     }
     // the user's own groups first, in the order made, each skill in its
-    // group rather than its source's (#791)
-    const mine = (lib.skillGroups || []).map((u) => ({ key: "my:" + u.name, repo: "", mine: u.name, skills: [], names: u.skills }));
+    // group rather than its source's (#791). A group named "Parent / Child"
+    // becomes a part under a shared Parent card.
+    const mine = [], parents = new Map();
     const inMine = new Map();
-    for (const g of mine) for (const n of g.names) inMine.set(n, g);
+    for (const u of lib.skillGroups || []) {
+      const slash = u.name.indexOf(" / ");
+      if (slash > 0 && slash + 3 < u.name.length) {
+        const parent = u.name.slice(0, slash), child = u.name.slice(slash + 3);
+        let pg = parents.get(parent);
+        if (!pg) {
+          pg = { key: "my:" + parent, repo: "", mine: parent, nested: true, skills: [], children: [] };
+          parents.set(parent, pg);
+          mine.push(pg);
+        }
+        const sub = { key: "sub:" + u.name, label: child, mine: u.name, mono: false, skills: [] };
+        pg.children.push(sub);
+        for (const n of u.skills) inMine.set(n, { pg, sub });
+      } else {
+        const g = { key: "my:" + u.name, repo: "", mine: u.name, skills: [], names: u.skills };
+        mine.push(g);
+        for (const n of u.skills) inMine.set(n, { pg: g, sub: null });
+      }
+    }
     const by = new Map();
     for (const s of lib.skills) {
       const own = inMine.get(s.name);
-      if (own) { own.skills.push(s); continue; }
+      if (own) {
+        own.pg.skills.push(s);
+        if (own.sub) own.sub.skills.push(s);
+        continue;
+      }
       const repo = skillRepo(s);
       const key = repo ? "gh:" + repo.toLowerCase() : "local";
       let g = by.get(key);
@@ -10269,7 +10292,13 @@ magpie.plugin("library", (ctx) => {
     for (const g of groups) {
       g.skills.sort((a, b) => a.name.localeCompare(b.name));
       g.text = new Map(g.skills.map((s) => [s, (s.name + " " + (s.note || "") + " " + (s.description || "") + " " + (s.bundle || "") + " " + (g.mine || (g.owner ? skillRepo(s) : g.repo))).toLowerCase()]));
-      g.parts = g.mine ? null : partsOf(g);
+      if (g.nested) {
+        for (const p of g.children) p.skills.sort((a, b) => a.name.localeCompare(b.name));
+        g.parts = g.children.filter((p) => p.skills.length);
+        if (!g.parts.length) g.parts = null;
+      } else {
+        g.parts = g.mine ? null : partsOf(g);
+      }
     }
     grouped[pick] = { lib, groups };
     return groups;
@@ -10582,7 +10611,8 @@ magpie.plugin("library", (ctx) => {
     chev.append(svg(CHEV_R, 10, 1.7));
     const n = p.skills.length;
     if (picking) head.append(pickAll(hits));
-    head.append(chev, el("span", "name" + (p.mono && p.key ? " mono" : ""), p.label),
+    const pName = el("span", "name" + (p.mono && p.key ? " mono" : ""), p.label);
+    head.append(chev, pName,
       el("span", "sub", filtering && hits.length !== n ? t("{n} of {total}", { n: hits.length, total: n }) : String(n)));
     // a dot when GitHub changed some of its skills
     const stale = p.skills.filter((s) => s.check?.status === "update" && !isGone(s)).length;
@@ -10596,7 +10626,14 @@ magpie.plugin("library", (ctx) => {
     // a part's skills removed together, as its group's are; ahead of the
     // chips, as a row's buttons are, so the chips end where the rows' do
     const acts = el("div", "lib-rowacts");
-    acts.append(removeGroupButton(hits, (g.mine || repoLabel(g.repo) || t("On this computer")) + " › " + p.label));
+    if (p.mine) {
+      const rn = button(t("Rename"), "lib-updall lib-grouprename", () => renameGroup({ mine: p.mine, key: "my:" + p.mine }, pName));
+      rn.title = t("Rename this group");
+      const un = button(t("Ungroup"), "lib-updall lib-ungroup", () => ungroup(p.mine, null));
+      un.title = t("Let this group go: its skills go back to where they came from, and stay as they are");
+      acts.append(rn, un);
+    }
+    acts.append(removeGroupButton(hits, p.mine || ((g.mine || repoLabel(g.repo) || t("On this computer")) + " › " + p.label)));
     head.append(acts);
     if (all.length) {
       const live = p.skills.map((s) => skillNamed(s.name) || s);
@@ -10666,7 +10703,7 @@ magpie.plugin("library", (ctx) => {
     const acts = el("div", "lib-rowacts");
     // a group of the user's is renamed in place, or let go: its skills go
     // back to their sources' groups, and stay in the library as they are
-    if (g.mine) {
+    if (g.mine && !g.nested) {
       const rn = button(t("Rename"), "lib-updall lib-grouprename", () => renameGroup(g, name));
       rn.title = t("Rename this group");
       const un = button(t("Ungroup"), "lib-updall lib-ungroup", () => ungroup(g.mine, null));
