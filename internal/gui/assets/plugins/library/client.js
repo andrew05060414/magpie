@@ -10653,8 +10653,10 @@ magpie.plugin("library", (ctx) => {
     chev.append(svg(CHEV_R, 10, 1.7));
     const n = p.skills.length;
     if (picking) head.append(pickAll(hits));
+    const subIcon = p.skills.find((s) => s.icon)?.icon;
+    const pic = subIcon ? mark(subIcon, GLYPH.skill, p.label) : (p.mine ? glyph(GLYPH.skill) : null);
     const pName = el("span", "name" + (p.mono && p.key ? " mono" : ""), p.label);
-    head.append(chev, pName,
+    head.append(chev, ...(pic ? [pic] : []), pName,
       el("span", "sub", filtering && hits.length !== n ? t("{n} of {total}", { n: hits.length, total: n }) : String(n)));
     // a dot when GitHub changed some of its skills
     const stale = p.skills.filter((s) => s.check?.status === "update" && !isGone(s)).length;
