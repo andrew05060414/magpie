@@ -355,6 +355,10 @@ func (l *Library) syncOMBSkills(t *Target, res *Result, all []*Target) {
 	put := map[string]map[string]any{}
 	var drop []string
 	for _, name := range prior {
+		if l.skips(name) {
+			keep(name)
+			continue
+		}
 		s := l.skill(name)
 		if s.gives(id) && ombName(name) {
 			continue
@@ -384,7 +388,7 @@ func (l *Library) syncOMBSkills(t *Target, res *Result, all []*Target) {
 		res.changed(id)
 	}
 	for _, s := range l.Skills {
-		if !s.gives(id) {
+		if l.skips(s.Name) || !s.gives(id) {
 			continue
 		}
 		if t.Gone {

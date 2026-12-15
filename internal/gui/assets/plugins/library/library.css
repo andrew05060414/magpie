@@ -452,6 +452,11 @@ input.lib-setname.lib-subname:disabled { opacity: .65; cursor: not-allowed; }
 
 /* agents a server or skill is given to: an icon each, lit when it has it */
 .lib-agents { display: flex; flex-wrap: wrap; gap: 3px; flex: none; justify-content: flex-end; max-width: 50%; }
+/* a row whose clicks are being written: the page stays free, the row says it is saving */
+.lib-agents[aria-busy="true"] { cursor: progress; }
+.lib-agents[aria-busy="true"] > .lib-ag.on { animation: lib-saving 0.9s ease-in-out infinite alternate; }
+@keyframes lib-saving { to { opacity: 0.55; } }
+@media (prefers-reduced-motion: reduce) { .lib-agents[aria-busy="true"] > .lib-ag.on { animation: none; } }
 .lib-ag {
   position: relative; display: inline-flex; align-items: center; gap: 6px; height: 26px; min-width: 26px; padding: 0 5px; border-radius: 7px;
   border: 1px solid transparent; font-size: 12px; color: var(--muted); transition: background .14s, border-color .14s, color .14s, transform .14s var(--ease);

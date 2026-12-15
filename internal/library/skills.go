@@ -920,12 +920,22 @@ func (l *Library) syncSkills(t *Target, res *Result, all []*Target) {
 	routed := l.routedFor(t, sharers, cp, func(s *Skill) bool { return inShared(s) || alsoOwn(s) })
 	// and the ones the user types still, each by a stub of its own
 	slash := slashFor(t, all, sharers, routed)
-	dropStubs(t, slash, res)
-	if !t.Gone {
-		defer l.placeRouter(t, sharers, routed, slash, a, res)
+	// a sync of some skills alone is made with the router off, and was
+	// off before it (skillsAlone): what the last whole sync left of it
+	// stays as that left it, each entry of the folder unread
+	if l.only == nil {
+		dropStubs(t, slash, res)
+		if !t.Gone {
+			defer l.placeRouter(t, sharers, routed, slash, a, res)
+		}
 	}
 	var mine []string
 	for _, name := range a.Skills {
+		// a sync of some skills alone leaves the rest as they are
+		if l.skips(name) {
+			mine = append(mine, name)
+			continue
+		}
 		s := l.skill(name)
 		p := skillPath(t, name)
 		// An older Crush entry used the library's folder name. takeEdits
@@ -959,7 +969,7 @@ func (l *Library) syncSkills(t *Target, res *Result, all []*Target) {
 		res.changed(id)
 	}
 	for _, s := range l.Skills {
-		if !s.gives(id) && !alsoOwn(s) {
+		if l.skips(s.Name) || !s.gives(id) && !alsoOwn(s) {
 			continue
 		}
 		// an agent gone from here is given nothing: what it has still
@@ -1159,7 +1169,7 @@ func (l *Library) sweepShared(all []*Target, res *Result) {
 		p := filepath.Join(sharedSkillsDir(), name)
 		// the user's own entries stay, and so does a copy takeEdits
 		// couldn't scan, held in place for its edits
-		if !ours(p, name) || l.blocked(p) {
+		if l.skips(name) || !ours(p, name) || l.blocked(p) {
 			continue
 		}
 		s := l.skill(name)
@@ -2646,7 +2656,7 @@ func (up *skillUpdate) apply(l *Library, targets []*Target) error {
 
 // SkillAgents sets which agents get a skill.
 func SkillAgents(name string, agents []string) (*Result, error) {
-	return change(func(l *Library) error {
+	return changeSkills([]string{name}, func(l *Library) error {
 		s := l.skill(name)
 		if s == nil {
 			return fmt.Errorf("no skill called %s", name)
@@ -2681,7 +2691,7 @@ func SomeSkillsAgents(names, agents []string, on bool) (*Result, error) {
 // skillsAgents gives the skills named, or every one when none are, to the
 // agents, or takes them from them.
 func skillsAgents(names, agents []string, on bool) (*Result, error) {
-	return change(func(l *Library) error {
+	return changeSkills(names, func(l *Library) error {
 		for _, name := range names {
 			if l.skill(name) == nil {
 				return fmt.Errorf("no skill called %s", name)
@@ -2748,12 +2758,14 @@ func removeSkills(names []string, keep, back bool) (*Result, error) {
 	}
 	names = slices.Compact(slices.Sorted(slices.Values(names)))
 	var failed, warnings []Problem
-	res, err := change(func(l *Library) error {
+	wentBack := false
+	res, err := changeSkills(names, func(l *Library) error {
 		stamp := time.Now().Format("2006-01-02_15-04-05.000")
 		if !keep {
 			stamp = ""
 		}
 		for _, name := range names {
+			wentBack = wentBack || back && canPutBack(l.skill(name))
 			warning, err := removeSkillHow(l, name, stamp, back)
 			if err != nil {
 				failed = append(failed, Problem{What: "skill:" + name, Error: err.Error()})
@@ -2769,6 +2781,7 @@ func removeSkills(names []string, keep, back bool) (*Result, error) {
 	if res != nil {
 		res.Unremoved = failed
 		res.Problems = append(warnings, res.Problems...)
+		res.wentBack = wentBack
 	}
 	return res, err
 }

@@ -82,7 +82,7 @@ func (l *Library) syncShared(all []*Target, res *Result) {
 	// taken into the library first (takeEdits)
 	cp := sharedCopies(all)
 	for _, s := range l.Skills {
-		if !l.keepsShared(s) || sharedEntry(s.Name) != "" || slices.ContainsFunc(holders, func(o *Target) bool { return s.gives(o.Agent.ID) }) {
+		if l.skips(s.Name) || !l.keepsShared(s) || sharedEntry(s.Name) != "" || slices.ContainsFunc(holders, func(o *Target) bool { return s.gives(o.Agent.ID) }) {
 			continue
 		}
 		p := filepath.Join(sharedSkillsDir(), s.Name)
