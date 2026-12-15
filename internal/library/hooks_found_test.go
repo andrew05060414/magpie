@@ -427,3 +427,27 @@ func TestFoundHookEditedThenSync(t *testing.T) {
 		t.Errorf("the edited entry isn't found as the user's: %+v", foundHooks(t))
 	}
 }
+
+// A library project's own hooks are listed with the agents' (every hook
+// seen in one place), each naming its project, and never brought into the
+// library's every-session hooks or removed from here.
+func TestFoundHooksInAProjectListedOnly(t *testing.T) {
+	sandbox(t)
+	proj := t.TempDir()
+	write(t, filepath.Join(proj, ".claude/settings.json"), `{"hooks":{"SessionStart":[{"matcher":"startup","hooks":[{"type":"command","command":"node check.js"}]}]}}`)
+	ok(t)(AddProject(proj))
+
+	f := foundBy(foundHooks(t), "claude", "node check.js")
+	if f == nil || f.Project != proj || f.Hook != nil || f.File != filepath.Join(proj, ".claude", "settings.json") {
+		t.Fatalf("the project's hook: %+v", f)
+	}
+	if _, err := ImportHooks([]string{f.Key}); err == nil {
+		t.Error("a project's hook was brought into the library")
+	}
+	if _, err := RemoveFoundHooks([]string{f.Key}); err == nil {
+		t.Error("a project's hook was removed from here")
+	}
+	if got := read(t, filepath.Join(proj, ".claude/settings.json")); !strings.Contains(got, "node check.js") {
+		t.Errorf("the project's file: %s", got)
+	}
+}
