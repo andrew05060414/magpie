@@ -781,6 +781,12 @@ func plHooksOfAgent(doc map[string]any, bundle, root string, sub func(string) st
 					left = append(left, PluginLeft{What: ev + " hook", Why: "a hook of type " + t + " isn't a command: agents take commands only"})
 					continue
 				}
+				if as, _ := hm["args"].([]any); len(as) > 0 {
+					// its program and args would be written as one
+					// command line, the args lost
+					left = append(left, PluginLeft{What: ev + " hook", Why: "a hook that runs a program with args isn't brought in from a plugin yet"})
+					continue
+				}
 				raw := plStr(hm["command"])
 				if w := plStr(hm["commandWindows"]); agent == "codex" && cmdOS == "windows" && w != "" {
 					// Codex runs a hook's commandWindows on Windows
@@ -852,6 +858,10 @@ func agyPluginHooks(doc map[string]any, bundle, root string, sub func(string) st
 		}
 		if t := plStr(hm["type"]); t != "" && t != "command" {
 			left = append(left, PluginLeft{What: ev + " hook", Why: "a hook of type " + t + " isn't a command: agents take commands only"})
+			return
+		}
+		if as, _ := hm["args"].([]any); len(as) > 0 {
+			left = append(left, PluginLeft{What: ev + " hook", Why: "a hook that runs a program with args isn't brought in from a plugin yet"})
 			return
 		}
 		cmd := sub(plStr(hm["command"]))
