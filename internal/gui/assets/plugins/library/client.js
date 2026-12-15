@@ -7223,7 +7223,7 @@ magpie.plugin("library", (ctx) => {
 
   function editHook(h) {
     const all = hookAgents();
-    const d = h ? { name: h.name, description: h.description || "", event: h.event, matcher: h.matcher || "", command: h.command, timeout: h.timeout || 0, agents: [...(h.agents || [])] }
+    const d = h ? { name: h.name, description: h.description || "", event: h.event, matcher: h.matcher || "", command: h.command, args: h.args, commandWindows: h.commandWindows, timeout: h.timeout || 0, agents: [...(h.agents || [])] }
       : { name: "", description: "", event: "turn-end", matcher: "", command: "", timeout: 0, agents: [] };
     if (!h) d.agents = chosenOf(all.filter((a) => !hookBlocked(d)(a))).map((a) => a.id);
     const ed = el("div", "editor lib-editor lib-hookedit");
@@ -7324,7 +7324,7 @@ magpie.plugin("library", (ctx) => {
     const save = async () => {
       err.textContent = "";
       try {
-        const hook = { name: d.name, description: d.description.trim(), event: d.event, matcher: d.matcher, command: d.command, timeout: d.timeout, agents: d.agents.filter((id) => !hookBlocked(d)(agentOf(id) || { id })) };
+        const hook = { name: d.name, description: d.description.trim(), event: d.event, matcher: d.matcher, command: d.command, args: d.args, commandWindows: d.commandWindows, timeout: d.timeout, agents: d.agents.filter((id) => !hookBlocked(d)(agentOf(id) || { id })) };
         take(await api("library/hooks/save", { old: h ? h.name : "", hook }));
         report(lib.result, h ? t("{name} saved", { name: d.name }) : "");
         closeLibModal(true);
