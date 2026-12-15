@@ -69,6 +69,9 @@ func projectHookWhyNot(h *Hook, a string) error {
 		return nil
 	}
 	sp := agyHookSpec("")
+	if err := hookFormWhyNot(h, id); err != nil {
+		return fmt.Errorf("hook %s isn't one Antigravity runs: %w", h.Name, err)
+	}
 	if _, err := sp.event(id, h); err != nil {
 		return fmt.Errorf("hook %s isn't one Antigravity runs: %w", h.Name, err)
 	}

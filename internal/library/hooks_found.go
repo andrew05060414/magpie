@@ -211,11 +211,27 @@ func foundHook(l *Library, id string, sp *hookSpec, ev string, e json.RawMessage
 		f.Matcher, _ = group["matcher"].(string)
 	}
 	why := ""
+	var args []string // the one handler's, a program run with them
+	cmdWin := ""
 	for _, h := range handlers {
 		typ, _ := h["type"].(string)
 		cmd, _ := h["command"].(string)
 		if (typ == "" || typ == "command") && cmd != "" {
-			f.Commands = append(f.Commands, cmd)
+			args, cmdWin = nil, ""
+			list, _ := h["args"].([]any)
+			for _, a := range list {
+				s, ok := a.(string)
+				if !ok {
+					why = "shape"
+				}
+				args = append(args, s)
+			}
+			cmdWin, _ = h["commandWindows"].(string)
+			if len(args) > 0 {
+				f.Commands = append(f.Commands, cmd+" "+strings.Join(args, " "))
+			} else {
+				f.Commands = append(f.Commands, cmd)
+			}
 		} else {
 			if typ == "" {
 				typ = "?"
@@ -236,10 +252,12 @@ func foundHook(l *Library, id string, sp *hookSpec, ev string, e json.RawMessage
 	case len(handlers) != 1:
 		why = "several"
 	default:
-		if h := adoptable(id, sp, ev, e, f.Matcher, f.Commands[0], numberOf(handlers[0]["timeout"])); h != nil {
+		cmd, _ := handlers[0]["command"].(string)
+		run := Hook{Command: cmd, Args: args, CommandWindows: cmdWin}
+		if h := adoptable(id, sp, ev, e, f.Matcher, run, numberOf(handlers[0]["timeout"])); h != nil {
 			f.Hook = h
 			for _, x := range l.Hooks {
-				if x.Event == h.Event && x.Matcher == h.Matcher && x.Command == h.Command && x.Timeout == h.Timeout && hookTakes(x, id) {
+				if x.Event == h.Event && x.Matcher == h.Matcher && sameRun(x, h) && x.Timeout == h.Timeout && hookTakes(x, id) {
 					f.Joins = x.Name
 					h.Name = x.Name
 					break
@@ -270,7 +288,7 @@ func numberOf(v any) int {
 // nil when no hook magpie writes comes out as e: a portable one when its
 // event and matcher are the portable one's, else the agent's own event as
 // written.
-func adoptable(id string, sp *hookSpec, ev string, e json.RawMessage, matcher, cmd string, timeout int) *Hook {
+func adoptable(id string, sp *hookSpec, ev string, e json.RawMessage, matcher string, run Hook, timeout int) *Hook {
 	if sp.ms {
 		if timeout%1000 != 0 {
 			return nil
@@ -303,7 +321,8 @@ func adoptable(id string, sp *hookSpec, ev string, e json.RawMessage, matcher, c
 	}
 	want := canonical(e)
 	for _, h := range tries {
-		h.Name, h.Command, h.Timeout, h.Agents = "found", cmd, timeout, []string{id}
+		h.Name, h.Command, h.Timeout, h.Agents = "found", run.Command, timeout, []string{id}
+		h.Args, h.CommandWindows = run.Args, run.CommandWindows
 		if h.check() != nil || !hookTakes(&h, id) {
 			continue
 		}
@@ -447,7 +466,7 @@ func importFoundHook(l *Library, f FoundHook) (string, error) {
 	// another agent too, takes this agent as well
 	var h *Hook
 	for _, x := range l.Hooks {
-		if x.Event == f.Hook.Event && x.Matcher == f.Hook.Matcher && x.Command == f.Hook.Command && x.Timeout == f.Hook.Timeout && hookTakes(x, f.Agent) {
+		if x.Event == f.Hook.Event && x.Matcher == f.Hook.Matcher && sameRun(x, f.Hook) && x.Timeout == f.Hook.Timeout && hookTakes(x, f.Agent) {
 			h = x
 			break
 		}

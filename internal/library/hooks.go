@@ -55,10 +55,35 @@ type Hook struct {
 	// agent's own event the agent's own matcher; "" is every tool. A
 	// session-start hook is narrowed to the starts it runs at instead
 	// (#5604): one or more of HookStarts joined by "|", "compact"
-	Matcher string   `json:"matcher,omitempty"`
-	Command string   `json:"command"`
-	Timeout int      `json:"timeout,omitempty"` // seconds; 0 is the agent's own
-	Agents  []string `json:"agents"`
+	Matcher string `json:"matcher,omitempty"`
+	Command string `json:"command"`
+	// Args make the hook a program run with these arguments and no
+	// shell between: Command is the program. Claude Code runs such a
+	// hook as written (its command + args, "exec form"), ~100ms sooner
+	// on Windows, where a command line goes through Git Bash. The other
+	// agents run a command line through their shell and take no args,
+	// so a hook with args is given to Claude Code alone (hookFormWhyNot).
+	Args []string `json:"args,omitempty"`
+	// CommandWindows is the command line on Windows. Codex is given it
+	// as its own commandWindows and picks it there itself; any other
+	// agent is given it as the command when magpie runs on Windows.
+	CommandWindows string   `json:"commandWindows,omitempty"`
+	Timeout        int      `json:"timeout,omitempty"` // seconds; 0 is the agent's own
+	Agents         []string `json:"agents"`
+}
+
+// hookFormWhyNot is why agent can't run h as it is written, nil when it
+// can: only Claude Code takes a program and its args.
+func hookFormWhyNot(h *Hook, agent string) error {
+	if len(h.Args) > 0 && agent != "claude" {
+		return errors.New("it runs a hook's command through its shell and takes no args: only Claude Code runs a program with args")
+	}
+	return nil
+}
+
+// sameRun is whether two hooks run the same thing.
+func sameRun(a, b *Hook) bool {
+	return a.Command == b.Command && slices.Equal(a.Args, b.Args) && a.CommandWindows == b.CommandWindows
 }
 
 // HookEntry is one entry magpie wrote into an agent's hooks: the hook it
@@ -465,7 +490,7 @@ func (sp *hookSpec) entry(h *Hook, ev string) json.RawMessage {
 		// child. The block text is what goes in the file and what is
 		// recorded (as a JSON string) so an entry the user changed is
 		// theirs, exactly as with a JSON agent's.
-		return json.RawMessage(grokHookBlock(ev, m, h.Command, timeout))
+		return json.RawMessage(grokHookBlock(ev, m, h.commandFor(sp.agent), timeout))
 	}
 	if sp.root != "" {
 		// Antigravity's: flat handlers, grouped under a matcher for a tool's
@@ -474,7 +499,7 @@ func (sp *hookSpec) entry(h *Hook, ev string) json.RawMessage {
 			Command string `json:"command"`
 			Timeout int    `json:"timeout,omitempty"`
 		}
-		c := cmd{"command", h.Command, timeout}
+		c := cmd{"command", h.commandFor(sp.agent), timeout}
 		var v any = c
 		if ev == "PreToolUse" || ev == "PostToolUse" {
 			if m == "" {
@@ -488,7 +513,7 @@ func (sp *hookSpec) entry(h *Hook, ev string) json.RawMessage {
 		b, _ := json.Marshal(v)
 		return b
 	}
-	command, shell := h.Command, ""
+	command, shell := h.commandFor(sp.agent), ""
 	switch {
 	case sp.agent == "claude" && h.Bundle != "":
 		// a plugin's hook, run with the variables Claude Code gives its own
@@ -507,18 +532,37 @@ func (sp *hookSpec) entry(h *Hook, ev string) json.RawMessage {
 		}{command, timeout, m}
 	} else {
 		type cmd struct {
-			Type    string `json:"type"`
-			Command string `json:"command"`
-			Timeout int    `json:"timeout,omitempty"`
-			Shell   string `json:"shell,omitempty"`
+			Type    string   `json:"type"`
+			Command string   `json:"command"`
+			Args    []string `json:"args,omitempty"`
+			// Codex's own (codex-rs protocol hooks.rs)
+			CommandWindows string `json:"commandWindows,omitempty"`
+			Timeout        int    `json:"timeout,omitempty"`
+			Shell          string `json:"shell,omitempty"`
+		}
+		c := cmd{Type: "command", Command: command, Timeout: timeout, Shell: shell}
+		if sp.agent == "claude" {
+			c.Args = h.Args // any other agent is never given a hook with args (hookFormWhyNot)
+		}
+		if sp.agent == "codex" {
+			c.CommandWindows = h.CommandWindows
 		}
 		v = struct {
 			Matcher string `json:"matcher,omitempty"`
 			Hooks   []cmd  `json:"hooks"`
-		}{m, []cmd{{"command", command, timeout, shell}}}
+		}{m, []cmd{c}}
 	}
 	b, _ := json.Marshal(v)
 	return b
+}
+
+// commandFor is the command h is written with for agent: its Windows
+// one on Windows, except for Codex, which is given both and picks.
+func (h *Hook) commandFor(agent string) string {
+	if h.CommandWindows != "" && cmdOS == "windows" && agent != "codex" {
+		return h.CommandWindows
+	}
+	return h.Command
 }
 
 // maxHookDescription is how long a hook's description can be, in
@@ -578,6 +622,9 @@ func (h *Hook) check() error {
 	}
 	if strings.TrimSpace(h.Command) == "" {
 		return errors.New("a hook needs a command to run")
+	}
+	if len(h.Args) > 0 && h.CommandWindows != "" {
+		return errors.New("a hook runs a program with args or a command line with a Windows one, not both")
 	}
 	if utf8.RuneCountInString(h.Description) > maxHookDescription {
 		return fmt.Errorf("a hook's description is at most %d characters", maxHookDescription)
@@ -951,6 +998,9 @@ func (w *hookWrite) run() (recs []HookEntry, changed, ok bool) {
 	var ws []*wanted
 	for _, h := range want {
 		ev, err := sp.event(id, h)
+		if err == nil {
+			err = hookFormWhyNot(h, id)
+		}
 		if err == nil && h.Event == "session-start" {
 			_, err = startMatcher(id, h.Matcher)
 		}
@@ -1440,6 +1490,9 @@ func SomeHooksAgents(names, agents []string, on bool) (*Result, error) {
 
 // hookTakes is whether agent a can be given h.
 func hookTakes(h *Hook, a string) bool {
+	if hookFormWhyNot(h, a) != nil {
+		return false
+	}
 	if x, _, ok := strings.Cut(h.Event, ":"); ok {
 		// Antigravity's own events go to a project's hooks.json alone
 		return sameHookFamily(x, a) && slices.Contains(hookAgents, a)
