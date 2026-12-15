@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -52,6 +53,11 @@ type FoundHook struct {
 	// Own: written by a tool magpie runs from another tab ("rtk", RTK's
 	// installer), which takes it out there; the page doesn't list it
 	Own string `json:"own,omitempty"`
+	// Project is the library project whose own hooks file it is in: such a
+	// hook is listed, so every hook an agent runs here is seen in one
+	// place, but neither brought in (the library's hooks are every
+	// session's, not one project's) nor removed from here
+	Project string `json:"project,omitempty"`
 
 	entry json.RawMessage
 	canon string // the entry written one way, as the records compare it
@@ -112,6 +118,76 @@ func foundHooksOf(l *Library, targets []*Target) []FoundHook {
 				f := foundHook(l, t.Agent.ID, sp, ev, e)
 				f.Key, f.canon = foundKey(t.Agent.ID, ev, c, n), c
 				out = append(out, f)
+			}
+		}
+	}
+	return append(out, projectFoundHooks(l, targets)...)
+}
+
+// projectFoundHooks are the hooks in the library's projects' own hooks
+// files that no record of magpie's claims: Claude Code's
+// .claude/settings.json and settings.local.json, Codex's, Cursor's and
+// Antigravity's, for the agents here. They are listed only (FoundHook's
+// Project).
+func projectFoundHooks(l *Library, targets []*Target) []FoundHook {
+	here := map[string]bool{}
+	for _, t := range targets {
+		if !t.Gone {
+			here[projectHookID(t.Agent.ID)] = true
+		}
+	}
+	var out []FoundHook
+	for _, p := range l.Projects {
+		type file struct {
+			id   string
+			sp   *hookSpec
+			recs []HookEntry
+		}
+		var files []file
+		for _, id := range slices.Sorted(maps.Keys(projectHookFiles)) {
+			if id == "antigravity" || !here[id] {
+				continue // Antigravity 2.0 reads the CLI's file (projectHookID)
+			}
+			if sp := projectHookSpec(p, id); sp != nil {
+				files = append(files, file{id, sp, p.HookRecs[id]})
+			}
+		}
+		if here["claude"] {
+			// the project's shared settings, which magpie never writes
+			files = append(files, file{"claude", claudeHookSpec(filepath.Join(p.Dir, ".claude", "settings.json")), nil})
+		}
+		for _, fl := range files {
+			evs, lists, err := hookLists(fl.sp)
+			if err != nil {
+				continue
+			}
+			claimed := map[string]map[int]bool{}
+			for _, rec := range fl.recs {
+				c := canonical(rec.Entry)
+				for i, e := range lists[rec.Event] {
+					if !claimed[rec.Event][i] && canonical(e) == c {
+						if claimed[rec.Event] == nil {
+							claimed[rec.Event] = map[int]bool{}
+						}
+						claimed[rec.Event][i] = true
+						break
+					}
+				}
+			}
+			for _, ev := range evs {
+				seen := map[string]int{}
+				for i, e := range lists[ev] {
+					if claimed[ev][i] {
+						continue
+					}
+					c := canonical(e)
+					n := seen[c]
+					seen[c]++
+					f := foundHook(l, fl.id, fl.sp, ev, e)
+					f.Hook, f.Joins, f.Why, f.Project = nil, "", "project", p.Dir
+					f.Key, f.canon = foundKey(fl.sp.path, ev, c, n), c
+					out = append(out, f)
+				}
 			}
 		}
 	}
@@ -366,6 +442,9 @@ func pickFound(found []FoundHook, keys []string) ([]FoundHook, error) {
 		i := slices.IndexFunc(found, func(f FoundHook) bool { return f.Key == k })
 		if i < 0 {
 			return nil, errors.New("that hook is no longer in the agent's file: it changed since the page was drawn")
+		}
+		if found[i].Project != "" {
+			return nil, fmt.Errorf("that hook is %s's own: change it in %s", found[i].Project, found[i].File)
 		}
 		out = append(out, found[i])
 	}
