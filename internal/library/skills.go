@@ -2791,6 +2791,13 @@ func removeSkillHow(l *Library, name, stamp string, giveBack bool) (*Problem, er
 		return nil, fmt.Errorf("no skill called %s", name)
 	}
 	s := l.Skills[i]
+	// kept: so are edits made in its copies, which no sync has taken and
+	// which go with the copies (before putBack, which replaces them too)
+	if stamp != "" {
+		if err := l.keepEdits(s, stamp); err != nil {
+			return nil, err
+		}
+	}
 	// brought in from the agents: it goes back to them as it was
 	back := false
 	puttingBack := giveBack && canPutBack(s)
