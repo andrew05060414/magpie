@@ -279,6 +279,10 @@ func (l *Library) syncDesktopSkills(t *Target, res *Result) {
 		put := map[string]bool{}
 		var drop []string
 		for _, name := range prior {
+			if l.skips(name) {
+				keep(name)
+				continue
+			}
 			if s := l.skill(name); s.gives(id) {
 				continue
 			}
@@ -302,7 +306,7 @@ func (l *Library) syncDesktopSkills(t *Target, res *Result) {
 			res.changed(id)
 		}
 		for _, s := range l.Skills {
-			if !s.gives(id) {
+			if l.skips(s.Name) || !s.gives(id) {
 				continue
 			}
 			p := filepath.Join(dir, s.Name)

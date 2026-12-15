@@ -68,6 +68,12 @@ type Result struct {
 	run map[string]runSpec
 	// mcpOnly: the agents' MCP files alone were written (changeMCP)
 	mcpOnly bool
+	// skillsOnly: the agents' skills alone were written (changeSkills),
+	// those in skillsScope, or every one when it is nil
+	skillsOnly  bool
+	skillsScope map[string]bool
+	// wentBack: a skill taken out went back to the agents it came from
+	wentBack bool
 }
 
 // Problem is one thing that couldn't be given to an agent.
@@ -161,12 +167,18 @@ func mcpProblem(p Problem) bool {
 // before it (was): r's own, and when r wrote the MCP files alone, the
 // others' too, which it didn't look at again.
 func (r *Result) Standing(was []Problem) []Problem {
-	if !r.MCPOnly() {
+	var looked func(Problem) bool
+	switch {
+	case r.MCPOnly():
+		looked = mcpProblem
+	case r.SkillsOnly():
+		looked = r.skillProblem
+	default:
 		return r.Problems
 	}
 	out := []Problem{}
 	for _, p := range was {
-		if !mcpProblem(p) {
+		if !looked(p) {
 			out = append(out, p)
 		}
 	}
@@ -207,23 +219,36 @@ func syncSteps(all, gone []*Target, b *backups, res *Result) []func(*Library) {
 			l.syncRules(t, b, res)
 		})
 	}
+	steps = append(steps, skillSteps(all, gone, res, func(l *Library, t *Target) {
+		l.cindyLeftovers(t, b, res)
+		if t.left.mcp {
+			l.syncMCP(t, b, res)
+		}
+		if t.left.hooks {
+			l.syncHooks(t, b, res)
+		}
+		if t.left.env {
+			l.syncEnv(t, b, res)
+		}
+	})...)
+	return append(steps, func(l *Library) { l.syncProjects(res) }, func(l *Library) { l.writeSubagentFiles() })
+}
+
+// skillSteps are a sync's steps for the skills: the agents', the gone
+// ones' (each after what goneFirst does for it, when it does anything),
+// and ~/.agents/skills. A sync of some skills alone (syncSkillsOnly) takes
+// these alone.
+func skillSteps(all, gone []*Target, res *Result, goneFirst func(*Library, *Target)) []func(*Library) {
 	// an edit made in an agent's copy of a skill goes to the library first,
 	// for the others to get rather than be undone (takeEdits); one in a
 	// gone agent's copy too, before that copy is taken out
-	steps = append(steps, func(l *Library) { l.takeEdits(append(slices.Clone(all), gone...), res) })
+	steps := []func(*Library){func(l *Library) { l.takeEdits(append(slices.Clone(all), gone...), res) }}
 	// each only for what it still holds on disk (Target.left): a place
 	// the uninstall took away is never made again to take nothing out
 	for _, t := range gone {
 		steps = append(steps, func(l *Library) {
-			l.cindyLeftovers(t, b, res)
-			if t.left.mcp {
-				l.syncMCP(t, b, res)
-			}
-			if t.left.hooks {
-				l.syncHooks(t, b, res)
-			}
-			if t.left.env {
-				l.syncEnv(t, b, res)
+			if goneFirst != nil {
+				goneFirst(l, t)
 			}
 			switch {
 			case !t.left.skills:
@@ -267,8 +292,7 @@ func syncSteps(all, gone []*Target, b *backups, res *Result) []func(*Library) {
 		}
 	}
 	// magpie's copies in a WSL distro no agent there is linked to any more
-	steps = append(steps, func(l *Library) { l.sweepWSLStores(append(slices.Clone(all), gone...), res) })
-	return append(steps, func(l *Library) { l.syncProjects(res) }, func(l *Library) { l.writeSubagentFiles() })
+	return append(steps, func(l *Library) { l.sweepWSLStores(append(slices.Clone(all), gone...), res) })
 }
 
 // Sync writes the library into the agents again: after an agent is
@@ -1093,18 +1117,7 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 	v.Agents = append(v.Agents, l.remoteViews(v.Agents)...)
 	// an agent on another computer syncing this library (elsewhere.go)
 	v.Agents = append(v.Agents, l.elsewhereViews(v.Agents)...)
-	of := func(what string) map[string]string {
-		m := map[string]string{}
-		for _, p := range problems {
-			if p.What == what {
-				m[p.Agent] = p.Error
-			}
-		}
-		if len(m) == 0 {
-			return nil
-		}
-		return m
-	}
+	of := problemsOf(problems)
 	bridged := slices.ContainsFunc(l.MCP, func(s *Server) bool { return s.Bridge != "" })
 	for _, s := range l.MCP {
 		// one on no agent yet has none, not null, for the page to look in
@@ -1150,58 +1163,7 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 	v.Plugins = l.pluginsView()
 	tr := &tracer{}
 	for _, s := range l.Skills {
-		sv := SkillView{Name: s.Name, Bundle: s.Bundle, Agents: append([]string{}, s.Agents...), Icon: skillIcon(s), Problems: of("skill:" + s.Name), Repo: tr.repoOf(s), OffHere: s.OffHere, Note: s.Note, Router: s.Router, Pending: s.Pending}
-		if s.Source != nil {
-			sv.Source, sv.Kind = s.Source.String(), s.Source.Kind
-		}
-		if canPutBack(s) {
-			for _, e := range s.Home.Entries {
-				if !slices.Contains(sv.Back, e.Agent) {
-					sv.Back = append(sv.Back, e.Agent)
-				}
-			}
-		}
-		// linked from a folder elsewhere is what the library's entry is, not
-		// what was written down when it came in: a linked folder moved in by
-		// hand is the library's own now, and Remove moves it to the backups
-		// (#595)
-		if p := skillDir(s.Name); linked(p) {
-			if sv.Kind != "folder" || realDir(s.Source.Dir) != realDir(p) {
-				sv.Kind, sv.Source = "folder", realDir(p)
-			}
-		} else if _, err := os.Lstat(p); err == nil && sv.Kind == "folder" {
-			sv.Kind, sv.Source = "", ""
-		}
-		// kept in ~/.agents/skills by the user, or put there by the
-		// setting: every agent reading that folder has it
-		sv.Shared = sharedEntry(s.Name)
-		if sv.Shared != "" {
-			sv.SharedElsewhere = !within(realDir(skillDir(s.Name)), realDir(sharedSkillsDir()))
-		}
-		if sv.Shared != "" || l.inSharedHere(s) {
-			for _, t := range targets {
-				if t.Skills != "" && (t.readsSharedDir() || realDir(t.Skills) == realDir(sharedSkillsDir())) {
-					sv.Always = append(sv.Always, t.Agent.ID)
-				}
-			}
-		}
-		if o, ok := ccSwitchOrigin(s); ok {
-			o.Path = ""
-			sv.Origin = o.String()
-		} else if o, ok := lockOrigin(s); ok {
-			// one the skills CLI installed: the row says where its lock
-			// says it came from (#4645)
-			sv.Origin = o.String()
-		}
-		if m, ok := readMeta(skillDir(s.Name)); ok {
-			sv.Description, sv.Manual, sv.FrontmatterError = m.Description, m.Manual, m.FrontmatterError
-		} else {
-			sv.Missing = true
-		}
-		sv.Check = lastCheck(s.Name)
-		sv.Edited, _ = l.editState(s, targets)
-		sv.Gone = s.Gone
-		v.Skills = append(v.Skills, sv)
+		v.Skills = append(v.Skills, l.skillView(s, targets, tr, of))
 	}
 	v.FoundServers = foundServersOf(l, targets)
 	for i := range v.FoundServers {
@@ -1235,6 +1197,63 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 	v.NewFoundSkills = l.newFound(v.FoundSkills)
 	v.TakeOverAgents, v.TakeOverDirect = l.takeOverDefaults()
 	return v, nil
+}
+
+// skillView is a skill's row on the page, of (problemsOf) giving the
+// problems standing with it.
+func (l *Library) skillView(s *Skill, targets []*Target, tr *tracer, of func(string) map[string]string) SkillView {
+	sv := SkillView{Name: s.Name, Bundle: s.Bundle, Agents: append([]string{}, s.Agents...), Icon: skillIcon(s), Problems: of("skill:" + s.Name), Repo: tr.repoOf(s), OffHere: s.OffHere, Note: s.Note, Router: s.Router, Pending: s.Pending}
+	if s.Source != nil {
+		sv.Source, sv.Kind = s.Source.String(), s.Source.Kind
+	}
+	if canPutBack(s) {
+		for _, e := range s.Home.Entries {
+			if !slices.Contains(sv.Back, e.Agent) {
+				sv.Back = append(sv.Back, e.Agent)
+			}
+		}
+	}
+	// linked from a folder elsewhere is what the library's entry is, not
+	// what was written down when it came in: a linked folder moved in by
+	// hand is the library's own now, and Remove moves it to the backups
+	// (#595)
+	if p := skillDir(s.Name); linked(p) {
+		if sv.Kind != "folder" || realDir(s.Source.Dir) != realDir(p) {
+			sv.Kind, sv.Source = "folder", realDir(p)
+		}
+	} else if _, err := os.Lstat(p); err == nil && sv.Kind == "folder" {
+		sv.Kind, sv.Source = "", ""
+	}
+	// kept in ~/.agents/skills by the user, or put there by the
+	// setting: every agent reading that folder has it
+	sv.Shared = sharedEntry(s.Name)
+	if sv.Shared != "" {
+		sv.SharedElsewhere = !within(realDir(skillDir(s.Name)), realDir(sharedSkillsDir()))
+	}
+	if sv.Shared != "" || l.inSharedHere(s) {
+		for _, t := range targets {
+			if t.Skills != "" && (t.readsSharedDir() || realDir(t.Skills) == realDir(sharedSkillsDir())) {
+				sv.Always = append(sv.Always, t.Agent.ID)
+			}
+		}
+	}
+	if o, ok := ccSwitchOrigin(s); ok {
+		o.Path = ""
+		sv.Origin = o.String()
+	} else if o, ok := lockOrigin(s); ok {
+		// one the skills CLI installed: the row says where its lock
+		// says it came from (#4645)
+		sv.Origin = o.String()
+	}
+	if m, ok := readMeta(skillDir(s.Name)); ok {
+		sv.Description, sv.Manual, sv.FrontmatterError = m.Description, m.Manual, m.FrontmatterError
+	} else {
+		sv.Missing = true
+	}
+	sv.Check = lastCheck(s.Name)
+	sv.Edited, _ = l.editState(s, targets)
+	sv.Gone = s.Gone
+	return sv
 }
 
 // ---- servers --------------------------------------------------------------

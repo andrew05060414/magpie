@@ -851,6 +851,48 @@ magpie.plugin("library", (ctx) => {
   // again for it: the rest is drawn from the new answer when the page next is.
   const writing = new Map(); // path + name → { list, name, want, box } while a row's agents are written
   let refused = 0;           // when a row's write last failed, whose error another row's "Written" doesn't cover
+  // A skill's clicks are sent with those on the other skills' rows made
+  // within SKILL_BATCH_MS of each other, and with those made while a
+  // write was on its way, in one write: each was a write of every agent's
+  // skills of its own, one after the other, and ten ticks across a page
+  // of skills took minutes to land (Andrew). A row whose clicks came back
+  // to what magpie has isn't sent.
+  const SKILL_BATCH_MS = 250;
+  const skillQueue = new Map(); // skill → { me, resolve, reject }
+  let skillSendTimer = 0, skillFlying = false;
+  function skillWrite(me) {
+    return new Promise((resolve, reject) => {
+      skillQueue.set(me.name, { me, resolve, reject });
+      clearTimeout(skillSendTimer);
+      skillSendTimer = setTimeout(flushSkills, SKILL_BATCH_MS);
+    });
+  }
+  async function flushSkills() {
+    if (skillFlying || !skillQueue.size) return;
+    const rows = [...skillQueue.values()].map((r) => ({ ...r, want: [...r.me.want] }));
+    skillQueue.clear();
+    const send = [];
+    for (const r of rows) {
+      if ([...r.want].sort().join() === [...r.me.base].sort().join()) r.resolve({ v: null, sent: r.want });
+      else send.push(r);
+    }
+    if (!send.length) return;
+    skillFlying = true;
+    try {
+      const v = send.length === 1
+        ? await api("library/skills/agents", { name: send[0].me.name, agents: send[0].want })
+        : await api("library/skills/agents-batch", { items: send.map((r) => ({ name: r.me.name, agents: r.want })) });
+      for (const r of send) {
+        r.me.base = r.want;
+        r.resolve({ v, sent: r.want });
+      }
+    } catch (e) {
+      for (const r of send) r.reject(e);
+    } finally {
+      skillFlying = false;
+      if (skillQueue.size) flushSkills();
+    }
+  }
   function chipsChange(path, name, list, rowOf) {
     const go = async (next, c) => {
       // All lights or darkens every chip of the row, a chip only itself
@@ -869,16 +911,24 @@ magpie.plugin("library", (ctx) => {
       const key = path + "\n" + name;
       const w = writing.get(key);
       if (w) { w.want = next; w.box = c.parentElement; w.every = every; take(lib); return; }
-      const me = { list, name, want: next, box: c.parentElement, every };
+      // base is what magpie has, for a skill's clicks that come back to it
+      // before they are sent to be sent not at all
+      const me = { list, name, want: next, box: c.parentElement, every, base: [...(lib[list].find((y) => y.name === name)?.agents || [])] };
       writing.set(key, me);
+      me.box.setAttribute("aria-busy", "true");
       take(lib);
       let sent = null, failed = false;
       try {
         // clicks that came back to what was sent aren't sent again
         const same = () => [...sent].sort().join() === [...me.want].sort().join();
         while (!sent || !same()) {
-          sent = me.want;
-          const v = await api("library/" + path, { name, agents: sent });
+          let v;
+          if (path === "skills/agents") ({ v, sent } = await skillWrite(me));
+          else {
+            sent = me.want;
+            v = await api("library/" + path, { name, agents: sent });
+          }
+          if (!v) continue; // nothing sent: back to what magpie has
           take(v);
           if (same() && me.every && Date.now() - refused > 6000) { reportAll(v, me); continue; }
           if (same() && Date.now() - refused > 6000) report(v.result, null, sent);
@@ -889,6 +939,7 @@ magpie.plugin("library", (ctx) => {
         status(e.message, "err", 6000);
       }
       writing.delete(key);
+      me.box.removeAttribute("aria-busy");
       syncProblems();
       // the page held the clicks: what magpie really has is read again
       if (failed) await api("library").then(take, () => {});
@@ -946,7 +997,8 @@ magpie.plugin("library", (ctx) => {
     if (v.part !== "mcp") libSharedAsked = false;
     // a part of the page, the rest kept as it is: the instructions' (#1624)
     // or the MCP servers'
-    if (v.part) {
+    if (v.part === "skills") v = skillsPart(v);
+    else if (v.part) {
       const keys = v.part === "mcp" ? MCP_PART : ["instructions"], from = v.part === "mcp" ? v.mcp : v;
       const p = { ...lib, problems: v.problems, result: v.result };
       for (const k of [...keys, "problems"]) {
@@ -983,6 +1035,21 @@ magpie.plugin("library", (ctx) => {
       drawMarket(kind);
       fetchMarket(kind);
     }
+  }
+  // What a change to some skills alone answers with (library.ReadSkills):
+  // those skills' rows, the names of those gone, and the agents' own skills
+  // by their names; the page keeps the rest it has. Reading the whole page
+  // again went through every agent's skill folders, seconds of each tick.
+  function skillsPart(v) {
+    const fresh = new Map(v.skills.map((s) => [s.name, s])), gone = new Set(v.gone || []);
+    const named = (x) => fresh.has(x.name) || gone.has(x.name);
+    const skills = (lib.skills || []).filter((s) => !gone.has(s.name)).map((s) => fresh.get(s.name) || s);
+    for (const s of v.skills) if (!(lib.skills || []).some((x) => x.name === s.name)) skills.push(s);
+    const p = { ...lib, skills, problems: v.problems, result: v.result,
+      sameNameSkills: [...(lib.sameNameSkills || []).filter((x) => !named(x)), ...(v.sameNameSkills || [])].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+      skillGroups: (lib.skillGroups || []).map((g) => ({ ...g, skills: g.skills.filter((n) => !gone.has(n)) })).filter((g) => g.skills.length) };
+    for (const k of ["skills", "sameNameSkills", "skillGroups", "problems"]) partAt[k] = taken + 1;
+    return p;
   }
   function morphChips(box, fresh) {
     const was = [...box.children], now = [...fresh.children];

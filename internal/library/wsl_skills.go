@@ -175,7 +175,7 @@ func (l *Library) sweepWSLStores(targets []*Target, res *Result) {
 		for _, e := range es {
 			name := e.Name()
 			p := filepath.Join(s.path, name)
-			if strings.HasPrefix(name, ".") || s.keep[name] || !ours(p, name) || linked(p) {
+			if strings.HasPrefix(name, ".") || s.keep[name] || l.skips(name) || !ours(p, name) || linked(p) {
 				continue
 			}
 			l.dropOld(p, name)
