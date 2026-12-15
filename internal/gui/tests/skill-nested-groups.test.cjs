@@ -44,7 +44,7 @@ test("nested user skill groups (Parent / Child) render under one parent card wit
       agents: [agent("claude", "Claude Code", "claudecode-color")],
       instructions: { agents: [], sets: [] }, servers: [], foundServers: [], projects: [], foundSkills: [], problems: [],
       skills: [
-        { name: "frontend-design", kind: "github", source: "https://github.com/anthropics/skills/tree/HEAD/skills/frontend-design", description: "d", agents: ["claude"] },
+        { name: "frontend-design", kind: "github", icon: "/api/icon?name=anthropic", source: "https://github.com/anthropics/skills/tree/HEAD/skills/frontend-design", description: "d", agents: ["claude"] },
         { name: "modern-web-guidance", kind: "github", source: "https://github.com/GoogleChrome/modern-web-guidance/tree/HEAD/skills/modern-web-guidance", description: "d", agents: ["claude"] },
         { name: "impeccable", kind: "folder", source: `${HOME}/skills/impeccable`, description: "d", agents: ["claude"] },
         { name: "other-skill", kind: "folder", source: `${HOME}/skills/other-skill`, description: "d", agents: ["claude"] },
@@ -74,6 +74,7 @@ test("nested user skill groups (Parent / Child) render under one parent card wit
 
   // Subheading has Rename & Ungroup buttons; clicking Ungroup removes that subgroup only
   const firstSub = v.locator(".lib-subhead").first();
+  assert.equal(await firstSub.locator(".lib-logo").count(), 1);
   assert.equal(await firstSub.locator(".lib-grouprename").count(), 1);
   await firstSub.locator(".lib-ungroup").click();
   await page.waitForFunction(() => document.querySelectorAll("#view-library .lib-subhead").length === 1);
