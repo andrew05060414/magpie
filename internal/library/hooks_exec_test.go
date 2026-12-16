@@ -55,7 +55,7 @@ func TestFoundExecHooksBroughtIn(t *testing.T) {
 	mine := `{"hooks":{"PostToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"D:/bin/hookc.exe","args":["post.py","--host","claude"],"timeout":5}]}]}}`
 	write(t, settings, mine)
 	codexHooks := filepath.Join(h, ".codex/hooks.json")
-	codexMine := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"python3 lang.py","commandWindows":"py lang.py"}]}]}}`
+	codexMine := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"python3 lang.py","commandWindows":"py lang.py","statusMessage":"Checking language","additionalContextLimit":120}]}]}}`
 	write(t, codexHooks, codexMine)
 
 	fs := foundHooks(t)
@@ -81,7 +81,7 @@ func TestFoundExecHooksBroughtIn(t *testing.T) {
 				t.Errorf("claude's: %+v", hv.Hook)
 			}
 		case "python3 lang.py":
-			if hv.CommandWindows != "py lang.py" {
+			if hv.CommandWindows != "py lang.py" || hv.StatusMessage != "Checking language" || hv.ContextLimit != 120 {
 				t.Errorf("codex's: %+v", hv.Hook)
 			}
 		default:

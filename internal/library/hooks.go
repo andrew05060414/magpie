@@ -67,9 +67,14 @@ type Hook struct {
 	// CommandWindows is the command line on Windows. Codex is given it
 	// as its own commandWindows and picks it there itself; any other
 	// agent is given it as the command when magpie runs on Windows.
-	CommandWindows string   `json:"commandWindows,omitempty"`
-	Timeout        int      `json:"timeout,omitempty"` // seconds; 0 is the agent's own
-	Agents         []string `json:"agents"`
+	CommandWindows string `json:"commandWindows,omitempty"`
+	// StatusMessage and ContextLimit are Codex's own statusMessage (the
+	// line it shows while the hook runs) and additionalContextLimit (how
+	// much of the hook's added context it keeps); only Codex is given them.
+	StatusMessage string   `json:"statusMessage,omitempty"`
+	ContextLimit  int      `json:"additionalContextLimit,omitempty"`
+	Timeout       int      `json:"timeout,omitempty"` // seconds; 0 is the agent's own
+	Agents        []string `json:"agents"`
 }
 
 // hookFormWhyNot is why agent can't run h as it is written, nil when it
@@ -83,7 +88,8 @@ func hookFormWhyNot(h *Hook, agent string) error {
 
 // sameRun is whether two hooks run the same thing.
 func sameRun(a, b *Hook) bool {
-	return a.Command == b.Command && slices.Equal(a.Args, b.Args) && a.CommandWindows == b.CommandWindows
+	return a.Command == b.Command && slices.Equal(a.Args, b.Args) && a.CommandWindows == b.CommandWindows &&
+		a.StatusMessage == b.StatusMessage && a.ContextLimit == b.ContextLimit
 }
 
 // HookEntry is one entry magpie wrote into an agent's hooks: the hook it
@@ -539,13 +545,15 @@ func (sp *hookSpec) entry(h *Hook, ev string) json.RawMessage {
 			CommandWindows string `json:"commandWindows,omitempty"`
 			Timeout        int    `json:"timeout,omitempty"`
 			Shell          string `json:"shell,omitempty"`
+			StatusMessage  string `json:"statusMessage,omitempty"`
+			ContextLimit   int    `json:"additionalContextLimit,omitempty"`
 		}
 		c := cmd{Type: "command", Command: command, Timeout: timeout, Shell: shell}
 		if sp.agent == "claude" {
 			c.Args = h.Args // any other agent is never given a hook with args (hookFormWhyNot)
 		}
 		if sp.agent == "codex" {
-			c.CommandWindows = h.CommandWindows
+			c.CommandWindows, c.StatusMessage, c.ContextLimit = h.CommandWindows, h.StatusMessage, h.ContextLimit
 		}
 		v = struct {
 			Matcher string `json:"matcher,omitempty"`
