@@ -7417,6 +7417,12 @@ magpie.plugin("library", (ctx) => {
       row.append(el("span", "note lib-foundproject", t("Antigravity's named hook {name}: change it in its file", { name: f.named })));
       return row;
     }
+    // Codex's config.toml or the system's requirements.toml: magpie writes
+    // neither file's hooks (hooks_found_codextoml.go)
+    if (f.why === "config" || f.why === "managed") {
+      row.append(el("span", "note lib-foundproject", t(f.why === "managed" ? "Set by the system in {file}" : "In {file}: change it there", { file: tilde(f.file) })));
+      return row;
+    }
     const b = button(t("Bring in"), "action", (e, b) => bringInMenu(b, "hooks", [f]));
     if (f.hook) {
       b.title = f.joins ? t("It is {name} of the library: {agent} is ticked for it", { name: f.joins, agent: a?.name || f.agent })
