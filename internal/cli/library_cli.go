@@ -755,6 +755,8 @@ func printHooks(v *library.View, on func([]string) string) {
 		where := f.File
 		if f.Project != "" {
 			where = "project " + f.Project + ": " + f.File
+		} else if f.Named != "" {
+			where = "named " + f.Named + ": " + f.File
 		}
 		fmt.Printf("    %s %s %s %s\n", f.Agent, muted.Render(ev), strings.Join(f.Commands, " ; "), muted.Render("("+where+")"))
 	}
