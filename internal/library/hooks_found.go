@@ -63,6 +63,10 @@ type FoundHook struct {
 	// magpie's own entries there are the one named hook "magpie" and the
 	// user's names are never written in (agyHookSpec)
 	Named string `json:"named,omitempty"`
+	// Layer is the TOML a Codex hook is in, not its hooks.json: "config"
+	// (its config.toml, which other tools write) or "managed" (the
+	// system's requirements.toml). Listed only (codexTOMLFoundHooks)
+	Layer string `json:"layer,omitempty"`
 
 	entry json.RawMessage
 	canon string // the entry written one way, as the records compare it
@@ -127,6 +131,7 @@ func foundHooksOf(l *Library, targets []*Target) []FoundHook {
 		}
 	}
 	out = append(out, agyNamedFoundHooks(targets)...)
+	out = append(out, codexTOMLFoundHooks(targets)...)
 	return append(out, projectFoundHooks(l, targets)...)
 }
 
@@ -539,6 +544,9 @@ func pickFound(found []FoundHook, keys []string) ([]FoundHook, error) {
 		i := slices.IndexFunc(found, func(f FoundHook) bool { return f.Key == k })
 		if i < 0 {
 			return nil, errors.New("that hook is no longer in the agent's file: it changed since the page was drawn")
+		}
+		if found[i].Layer != "" {
+			return nil, fmt.Errorf("that hook is in %s, which magpie doesn't write: change it there", found[i].File)
 		}
 		if found[i].Named != "" {
 			return nil, fmt.Errorf("that hook is Antigravity's named hook %q: change it in %s", found[i].Named, found[i].File)
