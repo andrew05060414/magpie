@@ -39,6 +39,9 @@ func TestMain(m *testing.M) {
 	// run on is not theirs to read (mcp_hub_bridge_test.go reads a fake)
 	codexProxied = func(string, string) bool { return false }
 	nativeDelivery = false // no test runs an agent's plugin command but its own fake
+	// the machine's own Codex requirements are never read; a test that
+	// wants some points this at its sandbox
+	codexRequirements = func() string { return filepath.Join(tmp, "codex-requirements.toml") }
 	code := testenv.Run(m)
 	forgetProbes()
 	if left := leftDownloads(tmp); len(left) > 0 && code == 0 {

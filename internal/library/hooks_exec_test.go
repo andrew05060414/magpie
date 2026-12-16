@@ -122,3 +122,37 @@ func TestHookRenameLeavesTheFile(t *testing.T) {
 		t.Errorf("after the rename: hooks %+v, found %+v", v.Hooks, v.FoundHooks)
 	}
 }
+
+// Codex's hooks in its config.toml and in the system's requirements.toml
+// are listed, from those files, and neither brought in nor removed.
+func TestCodexTOMLHooksListedOnly(t *testing.T) {
+	h := sandbox(t)
+	write(t, filepath.Join(h, ".codex/hooks.json"), `{"hooks":{}}`)
+	cfg := filepath.Join(h, ".codex/config.toml")
+	cfgText := "model = \"x\"\n\n[[hooks.Interrupt]]\n\n[[hooks.Interrupt.hooks]]\ntype = \"command\"\ncommand = \"bun cli.js hook interrupt\"\ntimeout = 3\n\n[hooks.state.\"a:interrupt:0:0\"]\ntrusted_hash = \"sha256:1\"\n"
+	write(t, cfg, cfgText)
+	req := filepath.Join(h, "requirements.toml")
+	reqText := "[hooks]\nwindows_managed_dir = 'D:\\x'\n\n[[hooks.PreToolUse]]\nmatcher = \"*\"\n\n[[hooks.PreToolUse.hooks]]\ntype = \"command\"\ncommand = \"python3 guard.py\"\nstatusMessage = \"Checking\"\n"
+	write(t, req, reqText)
+	was := codexRequirements
+	codexRequirements = func() string { return req }
+	t.Cleanup(func() { codexRequirements = was })
+
+	fs := foundHooks(t)
+	in, sys := foundBy(fs, "codex", "bun cli.js hook interrupt"), foundBy(fs, "codex", "python3 guard.py")
+	if in == nil || in.Why != "config" || in.File != cfg || in.Event != "Interrupt" || in.Timeout != 3 || in.Hook != nil {
+		t.Fatalf("config.toml's hook: %+v", in)
+	}
+	if sys == nil || sys.Why != "managed" || sys.File != req || sys.Matcher != "*" || sys.Hook != nil {
+		t.Fatalf("requirements' hook: %+v", sys)
+	}
+	if _, err := ImportHooks([]string{in.Key}); err == nil {
+		t.Error("a config.toml hook was brought in")
+	}
+	if _, err := RemoveFoundHooks([]string{sys.Key}); err == nil {
+		t.Error("a system hook was removed")
+	}
+	if read(t, cfg) != cfgText || read(t, req) != reqText {
+		t.Error("a TOML file changed")
+	}
+}

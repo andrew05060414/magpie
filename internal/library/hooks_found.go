@@ -45,7 +45,8 @@ type FoundHook struct {
 	// Hook is what bringing it in makes it; nil when the library can't
 	// keep it as it is written (Why: "several", "type" or "shape"), or it
 	// is a second copy of an entry in the same list ("twice"), and then it
-	// can only be removed
+	// can only be removed; nil too for one that is only listed (Why:
+	// "project", "named", "config" or "managed": listedOnly)
 	Hook *Hook  `json:"hook,omitempty"`
 	Why  string `json:"why,omitempty"`
 	// Joins is the library hook it is the same as, for another agent:
@@ -135,6 +136,7 @@ func foundHooksOf(l *Library, targets []*Target) []FoundHook {
 		}
 	}
 	out = append(out, agyNamedFoundHooks(targets)...)
+	out = append(out, codexTOMLFoundHooks(targets)...)
 	return append(out, projectFoundHooks(l, targets)...)
 }
 
@@ -565,6 +567,9 @@ func listedOnly(f FoundHook) string {
 		return fmt.Sprintf("that hook is %s's own: change it in %s", f.Project, f.File)
 	case "named":
 		return fmt.Sprintf("that hook is Antigravity's named hook %q: change it in %s", f.Named, f.File)
+	case "config", "managed":
+		// a Codex hook in TOML, not its hooks.json (codexTOMLFoundHooks)
+		return fmt.Sprintf("that hook is in %s, which magpie doesn't write: change it there", f.File)
 	}
 	return ""
 }
