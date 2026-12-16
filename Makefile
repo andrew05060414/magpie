@@ -44,7 +44,7 @@ ifeq ($(shell go env GOOS),windows)
   BIN_EXT      = .exe
   GUI_LDFLAGS  = -H windowsgui
   WINRES_DEP   = winres
-  WINRES_CLEAN = ; rm -f rsrc_windows_*.syso
+  WINRES_CLEAN = ; s=$$?; rm -f rsrc_windows_*.syso; exit $$s
 endif
 
 .PHONY: assets-pack conpty-pair winres build-release build cli install test test-ui app icons release release-cli release-windows release-linux clean dev dev-once

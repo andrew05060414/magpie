@@ -14,7 +14,8 @@
 # needZeroAfterSysUnusedOS already has Go expect.
 set -eu
 dir=$1
-src="$(go env GOROOT)/src/runtime/mem_darwin.go"
+# forward slashes: Windows' GOROOT has backslashes, which the JSON below can't hold
+src="$(go env GOROOT | tr '\\' '/')/src/runtime/mem_darwin.go"
 mkdir -p "$dir"
 awk '
 /^func sysUnusedOS\(v unsafe.Pointer, n uintptr\) \{$/ { print; inside = 1; next }
