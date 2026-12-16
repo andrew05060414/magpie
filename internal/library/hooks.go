@@ -1052,10 +1052,21 @@ func (w *hookWrite) run() (recs []HookEntry, changed, ok bool) {
 			continue // gone, or changed by the user: theirs now
 		}
 		claim(rec.Event, i)
-		if j := slices.IndexFunc(ws, func(w *wanted) bool {
-			return !w.done && w.h.Name == rec.Name && w.ev == rec.Event && canonical(w.entry) == canonical(rec.Entry)
-		}); j >= 0 {
+		same := func(w *wanted) bool {
+			return !w.done && w.ev == rec.Event && canonical(w.entry) == canonical(rec.Entry)
+		}
+		j := slices.IndexFunc(ws, func(w *wanted) bool { return same(w) && w.h.Name == rec.Name })
+		if j < 0 {
+			// a hook renamed, or its description changed, writes the same
+			// entry: it stays where it is, so Codex's trust in it (by its
+			// place, codexRekey) is kept, and only the record's name follows
+			j = slices.IndexFunc(ws, func(x *wanted) bool {
+				return same(x) && !slices.ContainsFunc(w.recs, func(r HookEntry) bool { return r.Name == x.h.Name })
+			})
+		}
+		if j >= 0 {
 			ws[j].done = true
+			rec.Name = ws[j].h.Name
 			kept = append(kept, rec)
 			continue
 		}
