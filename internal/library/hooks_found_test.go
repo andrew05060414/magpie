@@ -251,6 +251,50 @@ func TestFoundHooksTwinsAndGrok(t *testing.T) {
 	}
 }
 
+// The named hooks in Antigravity's global hooks.json are listed, each with
+// its name, but never brought in or removed: magpie's own "magpie" key isn't
+// listed, and the file stays as it is.
+func TestAgyNamedHooksListedOnly(t *testing.T) {
+	h, cfg := antigravity(t)
+	p := filepath.Join(cfg, "hooks.json")
+	const body = `{
+  "magpie": {"Stop": [{"type": "command", "command": "ours"}]},
+  "pre-tool-dispatch": {"PreToolUse": [{"matcher": "run_command|write_file", "hooks": [{"type": "command", "command": "node dispatch.js", "timeout": 7}]}]},
+  "memory-card-inject": {"enabled": true, "SessionStart": [{"type": "command", "command": "node card.js"}]}
+}`
+	write(t, p, body)
+	_ = h
+
+	var named []FoundHook
+	for _, f := range foundHooks(t) {
+		if f.Named != "" {
+			named = append(named, f)
+		}
+	}
+	if len(named) != 2 {
+		t.Fatalf("named hooks: %+v", named)
+	}
+	pre, start := named[0], named[1]
+	if pre.Named != "pre-tool-dispatch" || pre.Event != "PreToolUse" || pre.Matcher != "run_command|write_file" ||
+		strings.Join(pre.Commands, ";") != "node dispatch.js" || pre.Timeout != 7 || pre.File != p || pre.Hook != nil || pre.Agent != "agy" {
+		t.Errorf("the PreToolUse group: %+v", pre)
+	}
+	if start.Named != "memory-card-inject" || start.Event != "SessionStart" || strings.Join(start.Commands, ";") != "node card.js" || start.Hook != nil {
+		t.Errorf("the SessionStart handler: %+v", start)
+	}
+	for _, f := range named {
+		if _, err := ImportHooks([]string{f.Key}); err == nil {
+			t.Errorf("%s was brought into the library", f.Named)
+		}
+		if _, err := RemoveFoundHooks([]string{f.Key}); err == nil {
+			t.Errorf("%s was removed from its file", f.Named)
+		}
+	}
+	if got := read(t, p); got != body {
+		t.Errorf("the file changed:\n%s", got)
+	}
+}
+
 // A library project's own hooks are listed with the agents' (every hook
 // seen in one place), each naming its project, and never brought into the
 // library's every-session hooks or removed from here.

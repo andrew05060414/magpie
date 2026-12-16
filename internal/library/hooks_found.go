@@ -58,6 +58,11 @@ type FoundHook struct {
 	// place, but neither brought in (the library's hooks are every
 	// session's, not one project's) nor removed from here
 	Project string `json:"project,omitempty"`
+	// Named is the Antigravity named hook (a top-level key of its global
+	// hooks.json) the entry is in: listed only, like a project's, since
+	// magpie's own entries there are the one named hook "magpie" and the
+	// user's names are never written in (agyHookSpec)
+	Named string `json:"named,omitempty"`
 
 	entry json.RawMessage
 	canon string // the entry written one way, as the records compare it
@@ -121,7 +126,96 @@ func foundHooksOf(l *Library, targets []*Target) []FoundHook {
 			}
 		}
 	}
+	out = append(out, agyNamedFoundHooks(targets)...)
 	return append(out, projectFoundHooks(l, targets)...)
+}
+
+// agyNamedFoundHooks are the entries of the named hooks in Antigravity's
+// global ~/.gemini/config/hooks.json, listed only (FoundHook's Named): each
+// top-level key but magpie's own is a named hook the user or a plugin
+// wrote, {"enabled"?, "<Event>": [...]}, and they are read here as the file
+// holds them: PreToolUse and PostToolUse take groups ({matcher, hooks}), the
+// other events the handlers themselves. A file that is missing or can't be
+// read lists nothing.
+func agyNamedFoundHooks(targets []*Target) []FoundHook {
+	id := ""
+	for _, t := range targets {
+		if !t.Gone && t.Agent.WSL == "" && (t.Agent.ID == "agy" || t.Agent.ID == "antigravity") {
+			id = t.Agent.ID
+			break
+		}
+	}
+	if id == "" {
+		return nil
+	}
+	path := filepath.Join(home(), ".gemini", "config", "hooks.json")
+	doc, err := readHooksFile(path)
+	if err != nil || doc == nil {
+		return nil
+	}
+	var out []FoundHook
+	gjson.ParseBytes(doc).ForEach(func(name, named gjson.Result) bool {
+		if name.String() == agyHookSpec("").rootKey() || !named.IsObject() {
+			return true
+		}
+		named.ForEach(func(evk, list gjson.Result) bool {
+			if !list.IsArray() {
+				return true // "enabled", or a key that isn't a list of hooks
+			}
+			var entries []json.RawMessage
+			if json.Unmarshal([]byte(list.Raw), &entries) != nil {
+				return true
+			}
+			seen := map[string]int{}
+			for _, e := range entries {
+				c := canonical(e)
+				n := seen[c]
+				seen[c]++
+				f := FoundHook{Agent: id, Event: evk.String(), File: path, Commands: []string{}, entry: e,
+					Why: "named", Named: name.String(), canon: c}
+				var group map[string]any
+				_ = json.Unmarshal(e, &group)
+				f.Matcher, _ = group["matcher"].(string)
+				handlers := []map[string]any{group}
+				if hs, ok := group["hooks"].([]any); ok {
+					handlers = nil
+					for _, h := range hs {
+						if m, ok := h.(map[string]any); ok {
+							handlers = append(handlers, m)
+						}
+					}
+				}
+				for _, h := range handlers {
+					typ, _ := h["type"].(string)
+					cmd, _ := h["command"].(string)
+					switch {
+					case (typ == "" || typ == "command") && cmd != "":
+						if args, _ := h["args"].([]any); len(args) > 0 {
+							for _, a := range args {
+								if s, ok := a.(string); ok {
+									cmd += " " + s
+								}
+							}
+						}
+						f.Commands = append(f.Commands, cmd)
+					case typ == "":
+						f.Commands = append(f.Commands, "(?)")
+					default:
+						f.Commands = append(f.Commands, "("+typ+")")
+					}
+				}
+				if len(handlers) == 1 {
+					f.Timeout = numberOf(handlers[0]["timeout"])
+				}
+				f.Own = foundOwner(f.Commands)
+				f.Key = foundKey(path+"#"+name.String(), f.Event, c, n)
+				out = append(out, f)
+			}
+			return true
+		})
+		return true
+	})
+	return out
 }
 
 // projectFoundHooks are the hooks in the library's projects' own hooks
@@ -445,6 +539,9 @@ func pickFound(found []FoundHook, keys []string) ([]FoundHook, error) {
 		i := slices.IndexFunc(found, func(f FoundHook) bool { return f.Key == k })
 		if i < 0 {
 			return nil, errors.New("that hook is no longer in the agent's file: it changed since the page was drawn")
+		}
+		if found[i].Named != "" {
+			return nil, fmt.Errorf("that hook is Antigravity's named hook %q: change it in %s", found[i].Named, found[i].File)
 		}
 		if found[i].Project != "" {
 			return nil, fmt.Errorf("that hook is %s's own: change it in %s", found[i].Project, found[i].File)
