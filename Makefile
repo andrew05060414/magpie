@@ -40,8 +40,14 @@ endif
 ifeq ($(shell go env GOOS),android)
   TAGS = nogui
 endif
+ifeq ($(shell go env GOOS),windows)
+  BIN_EXT      = .exe
+  GUI_LDFLAGS  = -H windowsgui
+  WINRES_DEP   = winres
+  WINRES_CLEAN = ; rm -f rsrc_windows_*.syso
+endif
 
-.PHONY: assets-pack conpty-pair build-release build cli install test test-ui app icons release release-cli release-windows release-linux clean dev dev-once
+.PHONY: assets-pack conpty-pair winres build-release build cli install test test-ui app icons release release-cli release-windows release-linux clean dev dev-once
 
 # A release build embeds the UI's files as one zip instead of the tree
 # (internal/gui/assets_packed.go): a Windows or Linux download is the raw
@@ -83,17 +89,21 @@ OVERLAY = F=$$(sh build/darwin/footprint-overlay.sh .overlay) || exit 1;
 # Windows and macOS, TestNothingKeepsEveryMethod).
 LEANDEPS = M=$$(sh build/leandeps.sh .leandeps) || exit 1;
 
-build:
-	$(OVERLAY) go build $$F -tags "$(TAGS) $(LEAN)" -trimpath -ldflags="$(LDFLAGS)" -o magpie .
+winres:
+	@go run github.com/tc-hib/go-winres@v0.3.3 make --in build/windows/winres.json --arch $(shell go env GOARCH) --out rsrc \
+		--file-version "$(or $(WINVER),0.0.0)" --product-version "$(or $(WINVER),0.0.0)"
+
+build: $(WINRES_DEP)
+	$(OVERLAY) go build $$F -tags "$(TAGS) $(LEAN)" -trimpath -ldflags="$(LDFLAGS) $(GUI_LDFLAGS)" -o magpie$(BIN_EXT) . $(WINRES_CLEAN)
 
 cli:
-	$(OVERLAY) CGO_ENABLED=0 go build $$F -tags "nogui $(LEAN)" -trimpath -ldflags="$(LDFLAGS)" -o magpie .
+	$(OVERLAY) CGO_ENABLED=0 go build $$F -tags "nogui $(LEAN)" -trimpath -ldflags="$(LDFLAGS)" -o magpie$(BIN_EXT) .
 
-build-release: assets-pack
-	$(OVERLAY) $(LEANDEPS) $(HELPER) && go build $$M $$F -tags "$(TAGS) packedassets packedhelper $(LEAN)" -trimpath -ldflags="$(LDFLAGS)" -o magpie .
+build-release: assets-pack $(WINRES_DEP)
+	$(OVERLAY) $(LEANDEPS) $(HELPER) && go build $$M $$F -tags "$(TAGS) packedassets packedhelper $(LEAN)" -trimpath -ldflags="$(LDFLAGS) $(GUI_LDFLAGS)" -o magpie$(BIN_EXT) . $(WINRES_CLEAN)
 
-install:
-	go install -tags "$(TAGS) $(LEAN)" -trimpath -ldflags="$(LDFLAGS)" .
+install: $(WINRES_DEP)
+	go install -tags "$(TAGS) $(LEAN)" -trimpath -ldflags="$(LDFLAGS) $(GUI_LDFLAGS)" . $(WINRES_CLEAN)
 
 test:
 	go vet -tags "$(TAGS)" ./... && go test -tags "$(TAGS)" ./...
