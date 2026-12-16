@@ -92,3 +92,33 @@ func TestFoundExecHooksBroughtIn(t *testing.T) {
 		t.Errorf("still found: %+v", v.FoundHooks)
 	}
 }
+
+// A hook renamed or described anew writes the same entry: the agent's file
+// is left as it is, so Codex's trust in it (by its place) stays.
+func TestHookRenameLeavesTheFile(t *testing.T) {
+	h := sandbox(t)
+	codexHooks := filepath.Join(h, ".codex/hooks.json")
+	mine := `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"python3 a.py"}]},{"hooks":[{"type":"command","command":"python3 b.py"}]}]}}`
+	write(t, codexHooks, mine)
+	fs := foundHooks(t)
+	a := foundBy(fs, "codex", "python3 a.py")
+	if a == nil || a.Hook == nil {
+		t.Fatalf("found: %+v", fs)
+	}
+	ok(t)(ImportHooks([]string{a.Key}))
+	v, _ := Read(nil)
+	if len(v.Hooks) != 1 {
+		t.Fatalf("library hooks: %+v", v.Hooks)
+	}
+	re := *v.Hooks[0].Hook
+	old := re.Name
+	re.Name, re.Description = "renamed", "says what it does"
+	ok(t)(SaveHook(old, re))
+	if got := read(t, codexHooks); got != mine {
+		t.Errorf("renaming the hook rewrote codex's file:\n%s", got)
+	}
+	v, _ = Read(nil)
+	if len(v.Hooks) != 1 || v.Hooks[0].Name != "renamed" || len(v.FoundHooks) != 1 { // b.py, never brought in
+		t.Errorf("after the rename: hooks %+v, found %+v", v.Hooks, v.FoundHooks)
+	}
+}
