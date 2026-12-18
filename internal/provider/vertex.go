@@ -354,6 +354,9 @@ var vertexGen = lazyre.New(`^gemini-(\d+)`)
 // vertexGeneration is the Gemini generation model names, 0 for an id that
 // names none (an alias such as gemini-flash-latest, which may be a 2.5).
 func vertexGeneration(model string) int {
+	if strings.Contains(strings.ToLower(model), "gemini-helium") {
+		return 4
+	}
 	m := vertexGen.FindStringSubmatch(model)
 	if m == nil {
 		return 0

@@ -1019,16 +1019,19 @@ func thinkingConfig(r *Request, model string, claude bool, at string) map[string
 	tc := map[string]any{"includeThoughts": true}
 	if gen := geminiGeneration(m); gen >= 3 || strings.HasPrefix(m, "gemini-pro-agent") {
 		effort := r.Effort
+		if r.Minimal {
+			effort = "minimal"
+		}
 		if at != "" {
 			effort = at
 		}
 		if effort != "" {
 			level := "high"
 			switch {
+			case effort == "minimal" && (at != "" && strings.Contains(m, "flash") || strings.Contains(m, "gemini-helium")):
+				level = "minimal"
 			case effort == "low", effort == "minimal" && at != "" && !strings.Contains(m, "flash"):
 				level = "low"
-			case effort == "minimal" && at != "":
-				level = "minimal"
 			case offEffort(effort) && !catalog.DrawsID(m):
 				level = "low"
 			case effort == "medium" && (strings.Contains(m, "flash") || gen > 3):
@@ -1082,6 +1085,9 @@ var geminiVersion = lazyre.New(`(?:^|/)gemini-(\d+)`)
 // budget is not supported for this model. Use thinking level instead."
 // (#2083), so a new generation isn't sent one either.
 func geminiGeneration(model string) int {
+	if strings.Contains(strings.ToLower(model), "gemini-helium") {
+		return 4
+	}
 	m := geminiVersion.FindStringSubmatch(model)
 	if m == nil {
 		return 0
