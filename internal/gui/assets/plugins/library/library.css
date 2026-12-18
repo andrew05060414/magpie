@@ -901,7 +901,9 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 
 /* the library's skills: a card for each GitHub repository they came from,
    and one for those on this computer, folded to its heading line */
-.lib-groups { display: flex; flex-direction: column; gap: 10px; }
+.lib-groups { display: flex; flex-direction: column; gap: 6px; }
+/* folded, a long library is mostly these heads: kept low so more fit */
+.lib-groups .row.lib-grouphead { min-height: 40px; padding-block: 3px; }
 /* a group's head is its card's title, not one more skill (#936): shaded,
    its repository in bold, its chips cut out of the shade */
 .lib-row.lib-grouphead { background: var(--card-2); }
