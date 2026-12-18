@@ -392,6 +392,7 @@ func readResponsesFor(body []byte, facts, keepInstructions bool) (*Request, erro
 		r.Effort = responsesEffort(q.Reasoning.Effort)
 		r.Thinking = true
 		r.ThinkOff = strings.EqualFold(strings.TrimSpace(q.Reasoning.Effort), "none")
+		r.Minimal = strings.EqualFold(strings.TrimSpace(q.Reasoning.Effort), "minimal")
 	}
 	var found []rTool // what Codex's tool searches found
 	var s string
@@ -484,6 +485,7 @@ func readResponsesFor(body []byte, facts, keepInstructions bool) (*Request, erro
 				if q.Reasoning != nil && it.Reasoning != nil && it.Reasoning.Effort != "" {
 					r.Effort = responsesEffort(it.Reasoning.Effort)
 					r.ThinkOff = strings.EqualFold(strings.TrimSpace(it.Reasoning.Effort), "none")
+					r.Minimal = strings.EqualFold(strings.TrimSpace(it.Reasoning.Effort), "minimal")
 				}
 			case it.Type == "agent_message":
 				// MultiAgentV2 hands a subagent its task, and agents their

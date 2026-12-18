@@ -301,6 +301,7 @@ func parseGemini(body []byte) (*Request, error) {
 		r.MaxTokens, r.Temp, r.TopP, r.Stop = gc.MaxOutputTokens, gc.Temperature, gc.TopP, gc.StopSequences
 		if tc := gc.ThinkingConfig; tc != nil {
 			r.Effort = tc.effort()
+			r.Minimal = strings.EqualFold(strings.TrimSpace(tc.ThinkingLevel), "minimal")
 			r.Thinking = r.Effort != ""
 			r.hideThoughts = !tc.IncludeThoughts
 		}
