@@ -169,6 +169,7 @@ func readChat(body []byte, facts bool) (*Request, error) {
 		r.Thinking = true
 	}
 	r.ThinkOff = strings.EqualFold(strings.TrimSpace(c.ReasoningEffort), "none")
+	r.Minimal = strings.EqualFold(strings.TrimSpace(c.ReasoningEffort), "minimal")
 	var stop string
 	if decodeJSON(c.Stop, &stop) == nil && stop != "" {
 		r.Stop = []string{stop}

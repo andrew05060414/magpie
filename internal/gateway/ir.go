@@ -423,6 +423,7 @@ type Request struct {
 	// Effort reads as low, for vendors with no way to turn it off) or an
 	// Anthropic request with thinking disabled.
 	ThinkOff  bool
+	Minimal   bool
 	Parallel  *bool // parallel tool calls allowed
 	WebSearch bool  // the client offered its provider's own web search
 	// OutputEffort is an Anthropic request's output_config.effort sent

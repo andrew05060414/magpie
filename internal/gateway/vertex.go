@@ -72,7 +72,9 @@ func vertexThinking(r *Request, model string) map[string]any {
 		return tc
 	}
 	tc := map[string]any{"includeThoughts": !r.ThinkOff}
-	if r.Effort != "" {
+	if r.Minimal && strings.Contains(m, "gemini-helium") {
+		tc["thinkingLevel"] = "minimal"
+	} else if r.Effort != "" {
 		tc["thinkingLevel"] = r.Effort
 	}
 	return tc
