@@ -156,3 +156,27 @@ func TestCodexTOMLHooksListedOnly(t *testing.T) {
 		t.Error("a TOML file changed")
 	}
 }
+
+// One hook synced between a Mac and Windows: a command line on the Mac, a
+// program with args on Windows, where the user's own same entry isn't
+// written a second time.
+func TestHookWindowsArgs(t *testing.T) {
+	guard := Hook{Name: "guard", Event: "claude:PreToolUse", Matcher: "Bash", Command: `python3 "/a/pre.py" --host claude`,
+		CommandWindows: "D:/bin/hookc.exe", ArgsWindows: []string{"pre.py", "--host", "claude"}, Timeout: 5, Agents: []string{"claude"}}
+	mac := `{"hooks":[{"command":"python3 \"/a/pre.py\" --host claude","timeout":5,"type":"command"}],"matcher":"Bash"}`
+	win := `{"hooks":[{"args":["pre.py","--host","claude"],"command":"D:/bin/hookc.exe","timeout":5,"type":"command"}],"matcher":"Bash"}`
+	for os, want := range map[string]string{"darwin": mac, "windows": win} {
+		t.Run(os, func(t *testing.T) {
+			settings := filepath.Join(sandbox(t), ".claude/settings.json")
+			onOS(t, os)
+			write(t, settings, `{"hooks":{"PreToolUse":[`+want+`]}}`)
+			ok(t)(SaveHook("", guard))
+			if got := hooksOf(t, settings, "PreToolUse"); len(got) != 1 || got[0] != want {
+				t.Errorf("claude PreToolUse: %v", got)
+			}
+		})
+	}
+	if _, err := SaveHook("", Hook{Name: "alone", Event: "turn-end", Command: "x", ArgsWindows: []string{"y"}}); err == nil {
+		t.Error("Windows args with no Windows program were kept")
+	}
+}

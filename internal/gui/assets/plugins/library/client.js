@@ -4154,7 +4154,10 @@ magpie.plugin("library", (ctx) => {
     const ttl = el("div", "lib-cardhead");
     ttl.append(glyph(GLYPH.doc), el("b", "", t("Shared instructions")), el("span", "grow"), el("span", "note", "Markdown · " + (/^Mac/.test(navigator.platform) ? "⌘S" : "Ctrl+S")));
     card.append(ttl);
-    for (const x of iv.sets) card.append(...setRow(x));
+    // the first set can't be removed, so an empty one that is off isn't
+    // listed beside others: it would be a row of nothing
+    const idle = (x) => x.id === "default" && !x.on && iv.sets.length > 1 && !(texts[x.id] ?? x.text ?? "").trim() && !x.subs?.length;
+    for (const x of iv.sets) if (!idle(x)) card.append(...setRow(x));
     if (addingSet) card.append(newSetRow());
     else {
       const add = el("div", "lib-acts lib-setadd");
@@ -8148,7 +8151,7 @@ magpie.plugin("library", (ctx) => {
 
   function editHook(h) {
     const all = hookAgents();
-    const d = h ? { name: h.name, description: h.description || "", event: h.event, matcher: h.matcher || "", command: h.command, args: h.args, commandWindows: h.commandWindows, statusMessage: h.statusMessage, additionalContextLimit: h.additionalContextLimit, timeout: h.timeout || 0, agents: [...(h.agents || [])] }
+    const d = h ? { name: h.name, description: h.description || "", event: h.event, matcher: h.matcher || "", command: h.command, args: h.args, commandWindows: h.commandWindows, argsWindows: h.argsWindows, statusMessage: h.statusMessage, additionalContextLimit: h.additionalContextLimit, timeout: h.timeout || 0, agents: [...(h.agents || [])] }
       : { name: "", description: "", event: "turn-end", matcher: "", command: "", timeout: 0, agents: [] };
     if (!h) d.agents = chosenOf(all.filter((a) => !hookBlocked(d)(a))).map((a) => a.id);
     const ed = el("div", "editor lib-editor lib-hookedit");
@@ -8249,7 +8252,7 @@ magpie.plugin("library", (ctx) => {
     const save = async () => {
       err.textContent = "";
       try {
-        const hook = { name: d.name, description: d.description.trim(), event: d.event, matcher: d.matcher, command: d.command, args: d.args, commandWindows: d.commandWindows, statusMessage: d.statusMessage, additionalContextLimit: d.additionalContextLimit, timeout: d.timeout, agents: d.agents.filter((id) => !hookBlocked(d)(agentOf(id) || { id })) };
+        const hook = { name: d.name, description: d.description.trim(), event: d.event, matcher: d.matcher, command: d.command, args: d.args, commandWindows: d.commandWindows, argsWindows: d.argsWindows, statusMessage: d.statusMessage, additionalContextLimit: d.additionalContextLimit, timeout: d.timeout, agents: d.agents.filter((id) => !hookBlocked(d)(agentOf(id) || { id })) };
         take(await api("library/hooks/save", { old: h ? h.name : "", hook }));
         report(lib.result, h ? t("{name} saved", { name: d.name }) : "");
         closeLibModal(true);

@@ -68,6 +68,11 @@ type Hook struct {
 	// as its own commandWindows and picks it there itself; any other
 	// agent is given it as the command when magpie runs on Windows.
 	CommandWindows string `json:"commandWindows,omitempty"`
+	// ArgsWindows make CommandWindows a program run with these arguments
+	// and no shell between, as Args does Command: one hook synced between
+	// computers is a command line on one and an exec form on Windows.
+	// Only Claude Code on Windows is given them.
+	ArgsWindows []string `json:"argsWindows,omitempty"`
 	// StatusMessage and ContextLimit are Codex's own statusMessage (the
 	// line it shows while the hook runs) and additionalContextLimit (how
 	// much of the hook's added context it keeps); only Codex is given them.
@@ -80,7 +85,7 @@ type Hook struct {
 // hookFormWhyNot is why agent can't run h as it is written, nil when it
 // can: only Claude Code takes a program and its args.
 func hookFormWhyNot(h *Hook, agent string) error {
-	if len(h.Args) > 0 && agent != "claude" {
+	if (len(h.Args) > 0 || len(h.ArgsWindows) > 0 && cmdOS == "windows") && agent != "claude" {
 		return errors.New("it runs a hook's command through its shell and takes no args: only Claude Code runs a program with args")
 	}
 	return nil
@@ -89,6 +94,7 @@ func hookFormWhyNot(h *Hook, agent string) error {
 // sameRun is whether two hooks run the same thing.
 func sameRun(a, b *Hook) bool {
 	return a.Command == b.Command && slices.Equal(a.Args, b.Args) && a.CommandWindows == b.CommandWindows &&
+		slices.Equal(a.ArgsWindows, b.ArgsWindows) &&
 		a.StatusMessage == b.StatusMessage && a.ContextLimit == b.ContextLimit
 }
 
@@ -551,6 +557,9 @@ func (sp *hookSpec) entry(h *Hook, ev string) json.RawMessage {
 		c := cmd{Type: "command", Command: command, Timeout: timeout, Shell: shell}
 		if sp.agent == "claude" {
 			c.Args = h.Args // any other agent is never given a hook with args (hookFormWhyNot)
+			if h.CommandWindows != "" && cmdOS == "windows" {
+				c.Args = h.ArgsWindows
+			}
 		}
 		if sp.agent == "codex" {
 			c.CommandWindows, c.StatusMessage, c.ContextLimit = h.CommandWindows, h.StatusMessage, h.ContextLimit
@@ -633,6 +642,9 @@ func (h *Hook) check() error {
 	}
 	if len(h.Args) > 0 && h.CommandWindows != "" {
 		return errors.New("a hook runs a program with args or a command line with a Windows one, not both")
+	}
+	if len(h.ArgsWindows) > 0 && h.CommandWindows == "" {
+		return errors.New("a hook's Windows args need the Windows program they are for")
 	}
 	if utf8.RuneCountInString(h.Description) > maxHookDescription {
 		return fmt.Errorf("a hook's description is at most %d characters", maxHookDescription)

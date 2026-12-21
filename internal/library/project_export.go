@@ -73,6 +73,7 @@ type ExportHook struct {
 	// Args, CommandWindows, StatusMessage and ContextLimit are as Hook has them
 	Args           []string `json:"args,omitempty"`
 	CommandWindows string   `json:"commandWindows,omitempty"`
+	ArgsWindows    []string `json:"argsWindows,omitempty"`
 	StatusMessage  string   `json:"statusMessage,omitempty"`
 	ContextLimit   int      `json:"additionalContextLimit,omitempty"`
 	Timeout        int      `json:"timeout,omitempty"`
@@ -135,7 +136,7 @@ func ExportProject(dir string) (*ProjectExport, error) {
 		x := ExportHook{Name: h.Name, Bundle: h.Bundle}
 		if h.Bundle == "" {
 			x.Description, x.Event, x.Matcher, x.Command, x.Timeout = h.Description, h.Event, h.Matcher, h.Command, h.Timeout
-			x.Args, x.CommandWindows = slices.Clone(h.Args), h.CommandWindows
+			x.Args, x.CommandWindows, x.ArgsWindows = slices.Clone(h.Args), h.CommandWindows, slices.Clone(h.ArgsWindows)
 			x.StatusMessage, x.ContextLimit = h.StatusMessage, h.ContextLimit
 		}
 		e.Need.Hooks = append(e.Need.Hooks, x)
@@ -209,7 +210,7 @@ func ApplyProject(dir string, e *ProjectExport) (*ProjectApplied, error) {
 		if l.hook(h.Name) != nil || h.Bundle != "" || h.Command == "" {
 			continue
 		}
-		res, err := SaveHook("", Hook{Name: h.Name, Description: h.Description, Event: h.Event, Matcher: h.Matcher, Command: h.Command, Args: h.Args, CommandWindows: h.CommandWindows, StatusMessage: h.StatusMessage, ContextLimit: h.ContextLimit, Timeout: h.Timeout})
+		res, err := SaveHook("", Hook{Name: h.Name, Description: h.Description, Event: h.Event, Matcher: h.Matcher, Command: h.Command, Args: h.Args, CommandWindows: h.CommandWindows, ArgsWindows: h.ArgsWindows, StatusMessage: h.StatusMessage, ContextLimit: h.ContextLimit, Timeout: h.Timeout})
 		add(res, err, "hook "+h.Name)
 		if err == nil {
 			out.Saved = append(out.Saved, "hook "+h.Name)
