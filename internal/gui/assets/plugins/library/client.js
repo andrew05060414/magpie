@@ -4154,10 +4154,7 @@ magpie.plugin("library", (ctx) => {
     const ttl = el("div", "lib-cardhead");
     ttl.append(glyph(GLYPH.doc), el("b", "", t("Shared instructions")), el("span", "grow"), el("span", "note", "Markdown · " + (/^Mac/.test(navigator.platform) ? "⌘S" : "Ctrl+S")));
     card.append(ttl);
-    // the first set can't be removed, so an empty one that is off isn't
-    // listed beside others: it would be a row of nothing
-    const idle = (x) => x.id === "default" && !x.on && iv.sets.length > 1 && !(texts[x.id] ?? x.text ?? "").trim() && !x.subs?.length;
-    for (const x of iv.sets) if (!idle(x)) card.append(...setRow(x));
+    for (const x of iv.sets) card.append(...setRow(x));
     if (addingSet) card.append(newSetRow());
     else {
       const add = el("div", "lib-acts lib-setadd");
