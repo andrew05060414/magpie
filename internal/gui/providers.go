@@ -1301,6 +1301,9 @@ type providersJSON struct {
 	// Unremoved: of the providers removed at once (providers/delete), the
 	// ones left, each with why
 	Unremoved []unremovedJSON `json:"unremoved,omitempty"`
+	// Unswitched: of the providers switched off or on at once
+	// (providers/switch), the ones left as they were, each with why
+	Unswitched []unremovedJSON `json:"unswitched,omitempty"`
 	// FileError is why providers.json can't be read (provider.FileError):
 	// the page says so over what is listed, which is then the signed-in
 	// accounts alone, never "add your first provider".
@@ -1310,7 +1313,8 @@ type providersJSON struct {
 	Fetching bool `json:"fetching,omitempty"`
 }
 
-// unremovedJSON is a provider providers/delete couldn't remove, and why.
+// unremovedJSON is a provider providers/delete couldn't remove, or
+// providers/switch couldn't switch, and why.
 type unremovedJSON struct {
 	ID    string `json:"id"`
 	Error string `json:"error"`
@@ -2695,6 +2699,52 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 		}
 		st := providersState()
 		st.Moved, st.Unremoved = moved, unremoved
+		writeJSON(rw, st)
+		keepProviders(st) // as a provider action's: the panel's switch draws it
+	})
+	// several providers switched off, or on, at once, each as its own switch
+	// does, with the agents on their models moved once, after the last. One
+	// that can't be is named in Unswitched; none switched at all is refused.
+	mux.HandleFunc("POST /api/providers/switch", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			IDs []string `json:"ids"`
+			Off *bool    `json:"off"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		var ids []string
+		for _, id := range in.IDs {
+			if id != "" && !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) == 0 || in.Off == nil {
+			fail(rw, errors.New("no provider picked, or not whether to switch them off"))
+			return
+		}
+		var left []unremovedJSON
+		moved, err := agent.Reseat(func() error {
+			var first error
+			for _, id := range ids {
+				if err := provider.SetOff(id, *in.Off); err != nil {
+					left = append(left, unremovedJSON{ID: id, Error: err.Error()})
+					first = cmp.Or(first, err)
+				}
+			}
+			if len(left) == len(ids) {
+				return first
+			}
+			return nil
+		})
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		provider.ForgetBalances()
+		st := providersState()
+		st.Moved, st.Unswitched = moved, left
 		writeJSON(rw, st)
 		keepProviders(st) // as a provider action's: the panel's switch draws it
 	})

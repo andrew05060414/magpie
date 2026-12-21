@@ -7148,6 +7148,7 @@ function routingPage(part) {
               const p = providers?.providers?.find((x) => x.id === own);
               if (p && !p.off) providerOffFor(e, off, p);
             };
+            off.oncontextmenu = off.onclick;
             h.append(off);
           }
           if (mode !== null) {

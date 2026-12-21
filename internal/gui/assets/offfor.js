@@ -30,8 +30,11 @@ window.keyOffForMenu = function (e, at, p, k) {
 };
 
 // a provider's, from its switch on the Providers page or the Routing
-// page's heading (at): switched off, and said with when it is back
+// page's heading (at): a plain click switches it off at once, until turned
+// on again; Alt-click or a right-click opens the menu, and what is picked is
+// said with when it is back
 window.providerOffForMenu = function (e, at, p) {
+  if (e.type === "click" && !e.altKey && !at.classList.contains("open")) return switchProvider(p, false, at);
   offForOpen(e, at, "Stop using this provider", async (hours) => {
     await switchProvider(p, false, at, hours);
     const back = hours > 0 && providers?.providers?.find((x) => x.id === p.id)?.offUntil;

@@ -1,7 +1,8 @@
 // Run with Node's test runner and Playwright on the module path; see README.md.
 // KaCli Core H on Discord: a relay switched off for a while, and on again
 // by itself. A provider's switch, on its Providers row and in its editor,
-// now asks how long from the same app menu as a key's (key-offfor.test.cjs):
+// is off at once on a click; a right-click or Alt-click asks how long from
+// the same app menu as a key's (key-offfor.test.cjs):
 // until turned on again, 1 hour, 1 day, 7 days or 30 days, posted as
 // hours. Off for a while, its row says when it is back, and its switch
 // turns it on at once. Both engines, every language, wide and narrow; the
@@ -86,10 +87,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
             sw = page.locator(".editor .pswitch").first();
             await sw.waitFor();
           }
-          await sw.scrollIntoViewIfNeeded();
+          await sw.hover(); // tries again when a later draw replaces the row (#10674)
           const before = await scrolls(page);
           const n = posts.length;
-          await sw.click();
+          await sw.click(pick === 2 ? { modifiers: ["Alt"] } : { button: "right" });
           const menu = page.locator(".proto-menu.off-for");
           await menu.waitFor();
           assert.equal(await menu.locator(".pm-head").textContent(), await tr(page, "Stop using this provider"));
@@ -106,7 +107,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           await sw.click();
           await page.locator(".proto-menu").waitFor({ state: "detached" });
           assert.equal(posts.length, n, "posted on a close");
-          await sw.click();
+          await sw.click({ button: "right" });
           await menu.locator(".pm-item").nth(pick).click();
           const p = await posted(page, posts, n);
           assert.equal(p?.action, "provider/off");
@@ -120,6 +121,24 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           const line = pick ? (await tr(page, "{name} is off until {time}, then on again by itself")).replace("{name}", "Relay").replace("{time}", time)
             : (await tr(page, "{name} is off: agents no longer get its models")).replace("{name}", "Relay");
           await page.waitForFunction((l) => document.querySelector("#status").textContent.includes(l), line);
+          assert.deepEqual(errors, []);
+        });
+      }
+
+      for (const where of ["row", "editor"]) {
+        test(`${engine} ${lang} ${width}: a click on a provider's switch on its ${where} is off at once`, async (t) => {
+          const { page, errors, posts } = await open(t);
+          let sw = row(page, "Relay").locator(".pswitch");
+          if (where === "editor") {
+            await row(page, "Relay").click();
+            sw = page.locator(".editor .pswitch").first();
+            await sw.waitFor();
+          }
+          const n = posts.length;
+          await sw.click();
+          const p = await posted(page, posts, n);
+          assert.deepEqual([p?.action, p?.body], ["provider/off", { id: "relay" }]);
+          assert.equal(await page.locator(".proto-menu").count(), 0, "a click asks nothing");
           assert.deepEqual(errors, []);
         });
       }

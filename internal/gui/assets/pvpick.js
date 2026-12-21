@@ -94,13 +94,20 @@ window.pvSelBar = function () {
   const mv = el("button", "text pv-move", t("Move to group"));
   mv.type = "button";
   mv.onclick = () => import("./pvgroups.js").then(() => pvMoveMenu(mv, [...pvSel], null, () => pvSel.clear()), statusErr);
+  // the ones picked switched off, or on, together
+  const sw = (on) => {
+    const b = el("button", "text " + (on ? "pv-on" : "pv-off"), t(on ? "Switch on" : "Switch off"));
+    b.type = "button";
+    b.onclick = () => switchPicked(b, on);
+    return b;
+  };
   const rm = el("button", "text danger pv-remove", t("Remove"));
   rm.type = "button";
   rm.onclick = () => removePicked(rm);
   const done = el("button", "text pv-done", t("Done"));
   done.type = "button";
   done.onclick = endPicking;
-  bar.replaceChildren(all, el("span", "note"), el("span", "grow"), mv, rm, done);
+  bar.replaceChildren(all, el("span", "note"), el("span", "grow"), sw(false), sw(true), mv, rm, done);
   pvSelSync();
 };
 // the boxes, the bar's count and its Remove, as the picks are now
@@ -119,6 +126,36 @@ window.pvSelSync = function () {
   all.disabled = !shown.length;
   $("#pvSel .note").textContent = pvSel.size ? t("{n} selected", { n: pvSel.size }) : t("Pick the providers to move or remove");
   $("#pvSel .pv-remove").disabled = $("#pvSel .pv-move").disabled = !pvSel.size;
+  // each only while it would change one of the picked
+  const picked = providers.providers.filter((p) => pvSel.has(p.id));
+  $("#pvSel .pv-off").disabled = !picked.some((p) => !p.off);
+  $("#pvSel .pv-on").disabled = !picked.some((p) => p.off);
+};
+// switchPicked: the ones picked that aren't so yet, switched off or on
+// together (POST /api/providers/switch). One that couldn't be stays picked,
+// and the status says why.
+window.switchPicked = async function (b, on) {
+  const ps = providers.providers.filter((p) => pvSel?.has(p.id) && !!p.off === on);
+  if (!ps.length || b.classList.contains("busy")) return;
+  saving(b, b.textContent);
+  try {
+    providers = await api("providers/switch", { ids: ps.map((p) => p.id), off: !on });
+  } catch (e) {
+    doneSaving(b);
+    return statusErr(e); // none switched: every one stays picked
+  }
+  const left = providers.unswitched || [], n = ps.length - left.length;
+  pvSel = left.length ? new Set(left.map((u) => u.id)) : null;
+  if (!pvSel) unbar();
+  renderProviders();
+  const one = n === 1 && ps.find((x) => !left.some((u) => u.id === x.id));
+  const okMsg = one ? t(on ? "{name} is on" : "{name} is off: agents no longer get its models", { name: one.name })
+    : t(on ? "{n} providers switched on" : "{n} providers switched off", { n });
+  if (left.length) {
+    const p = ps.find((x) => x.id === left[0].id);
+    status(okMsg + " · " + (p?.name || left[0].id) + ": " + left[0].error, "warn", 10000);
+  } else saidMoved(okMsg);
+  try { state = await api("state"); renderAgents(); } catch (e) { statusErr(e); }
 };
 // removePicked: the ones picked, named in one confirmation, then removed
 // together. One that couldn't be stays picked, and the status says why.

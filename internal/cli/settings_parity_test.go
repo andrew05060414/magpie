@@ -250,6 +250,7 @@ var cliForRoute = map[string]string{
 	"GET /api/providers":                   "magpie providers",
 	"POST /api/provider/{action}":          "magpie provider",
 	"POST /api/providers/delete":           "magpie provider rm",
+	"POST /api/providers/switch":           "magpie provider off",
 	"GET /api/sessions/reads":              "magpie sessions read",
 	"POST /api/sessions/reads":             "magpie sessions read",
 	"GET /api/sessions":                    "magpie sessions",

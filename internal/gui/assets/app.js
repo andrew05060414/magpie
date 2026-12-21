@@ -6745,14 +6745,20 @@ function providerSwitch(p) {
   const on = !p.off;
   const s = libSwitch("pswitch", on, t("Use {name}", { name: p.name }));
   s.title = on ? t("On · switch it off and agents no longer get its models; its keys and settings are kept") : t("Off · switch it on and agents get its models again");
-  // off asks for how long first (offfor.js; KaCli Core H on Discord)
+  // a click is off at once; Alt-click or a right-click asks for how long
+  // (offfor.js; KaCli Core H on Discord)
   s.onclick = (e) => { e.stopPropagation(); on ? providerOffFor(e, s, p) : switchProvider(p, true, s); };
+  if (on) {
+    s.oncontextmenu = s.onclick;
+    s.title += "\n" + t("Right-click: off for a while only");
+  }
   return s;
 }
 
-// providerOffFor opens the how-long menu on at (offfor.js), which
-// switches p off for what is picked
+// providerOffFor switches p off, or opens the how-long menu on at, by how
+// at was pressed (offfor.js)
 function providerOffFor(e, at, p) {
+  e.preventDefault();
   e.stopPropagation();
   import("./offfor.js").then(() => providerOffForMenu(e, at, p), () => {});
 }

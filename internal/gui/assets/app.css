@@ -3462,8 +3462,9 @@ body.window #view-providers .pv-sel { top: calc(var(--head-h, 0px) + var(--find-
 #view-providers.pv-lifting :is(#pvGroups > *, #providers, #offHead, #offProviders, .list > .row.provider) { transition: transform .2s cubic-bezier(.23, 1, .32, 1); }
 #view-providers .pv-ghead.pv-drop .fold { background: var(--pill); color: var(--muted); }
 #view-providers .pv-slot { min-height: 0; padding: 0; border: 0; box-sizing: border-box; background: none; box-shadow: none; pointer-events: none; }
-#view-providers .pv-sel .pv-move { flex: none; }
+#view-providers .pv-sel :is(.pv-move, .pv-off, .pv-on) { flex: none; }
 @media (max-width: 600px) {
+  #view-providers .pv-sel { flex-wrap: wrap; row-gap: 2px; }
   #view-providers .pv-head { flex-wrap: wrap; row-gap: 6px; justify-content: flex-start; }
   #view-providers .pv-head > .pv-q { order: 2; flex: 1 1 100%; width: 100%; }
   #view-providers .pv-head > .pv-add { margin-left: auto; }

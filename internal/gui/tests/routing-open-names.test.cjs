@@ -201,7 +201,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.deepEqual(errors, []);
       });
 
-      test(`${engine} ${lang} ${width}px: a heading's Switch off asks how long`, async (t) => {
+      test(`${engine} ${lang} ${width}px: a heading's Switch off asks how long on a right-click`, async (t) => {
         const { page, errors, posts } = await open(engine, lang, "provider", width, t);
         const head = page.locator(".rt-prov", { has: page.locator("b.rt-open") }).first();
         await head.waitFor();
@@ -210,7 +210,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal((await off.textContent()).trim(), await tr(page, lang, "Switch off"));
         // what is posted to a provider (the page posts other things of its own)
         const sent = () => posts.filter((p) => p.action.startsWith("provider/"));
-        await off.click();
+        await off.click({ button: "right" });
         const menu = page.locator(".proto-menu.off-for");
         await menu.waitFor();
         assert.equal(await menu.locator(".pm-head").textContent(), await tr(page, lang, "Stop using this provider"));
