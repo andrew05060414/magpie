@@ -1055,7 +1055,10 @@ func (p Provider) accountsForTest(model string) []Provider {
 	if p.Account == nil {
 		return []Provider{p}
 	}
-	out, _, _ := p.AccountsFor(model, nil)
+	out, left, _ := p.AccountsFor(model, nil)
+	if len(out) == 0 {
+		out = left
+	}
 	ps := make([]Provider, len(out))
 	for i, a := range out {
 		ps[i] = a.Provider
