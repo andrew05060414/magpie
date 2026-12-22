@@ -1,6 +1,7 @@
 package library
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -174,6 +175,48 @@ func TestHandOverFound(t *testing.T) {
 	// none at all: an error, and nothing changes
 	if _, err := HandOverSkills([]string{"nope"}); err == nil {
 		t.Error("handing over nothing there said nothing")
+	}
+}
+
+// If moving the library link into place fails, the original folder and
+// library link are restored before the read-through check recreates the link.
+func TestMoveInRestoresLinkWhenLibraryRenameFails(t *testing.T) {
+	h := sandbox(t)
+	from := filepath.Join(h, ".agents/skills/orchestration")
+	lib := filepath.Join(h, "library/skills/orchestration")
+	skill(t, from, "orchestration", "Orchestrate")
+	if err := os.MkdirAll(filepath.Dir(lib), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := dirLink(from, lib); err != nil {
+		t.Skipf("cannot make a test link: %v", err)
+	}
+
+	oldRename := skillRename
+	calls := 0
+	skillRename = func(old, new string) error {
+		calls++
+		if calls == 2 {
+			return errors.New("injected library rename failure")
+		}
+		return os.Rename(old, new)
+	}
+	t.Cleanup(func() { skillRename = oldRename })
+
+	if _, err := moveIn(from, lib); err == nil || err.Error() != "injected library rename failure" {
+		t.Fatalf("moveIn error = %v, want injected failure", err)
+	}
+	if calls != 3 {
+		t.Fatalf("rename calls = %d, want failed library rename plus rollback", calls)
+	}
+	if !realFolder(from) || read(t, filepath.Join(from, "SKILL.md")) == "" {
+		t.Fatal("original folder was not restored")
+	}
+	if !linked(lib) {
+		t.Fatal("library link was not restored")
+	}
+	if _, err := os.Stat(filepath.Join(lib, "SKILL.md")); err != nil {
+		t.Fatalf("restored library link is unreadable: %v", err)
 	}
 }
 

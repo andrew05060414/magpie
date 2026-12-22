@@ -17,17 +17,29 @@ import (
 // programs follow as they do a symlink to a folder; a Go program's walk
 // may not, so the agents that skip one get copies (skipsJunctions). A
 // junction can't point at a network share: that is still the symlink's
-// error.
+// error. What was made is read through before it counts as made (#9558).
 func dirLink(target, link string) error {
-	err := os.Symlink(target, link)
-	if err == nil || !errors.Is(err, windows.ERROR_PRIVILEGE_NOT_HELD) {
+	err := skillSymlink(target, link)
+	if err == nil {
+		if linkReads(link) {
+			return nil
+		}
+		os.Remove(link)
+		return errUnread
+	}
+	if !errors.Is(err, windows.ERROR_PRIVILEGE_NOT_HELD) {
 		return err
 	}
 	if jerr := junction(target, link); jerr != nil {
 		return err
 	}
-	return nil
+	if linkReads(link) {
+		return nil
+	}
+	os.Remove(link)
+	return errUnread
 }
 
-// junction is appdir.Junction: a junction to the folder target.
-func junction(target, link string) error { return appdir.Junction(target, link) }
+// symlink and junction are seams for the Windows fallback and its tests.
+var skillSymlink = os.Symlink
+var junction = appdir.Junction
