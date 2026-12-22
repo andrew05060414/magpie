@@ -22,6 +22,18 @@ import (
 // (all of them with none), and answer on the others.
 func claudeRefuses(t *testing.T, calls string, toks ...string) {
 	t.Helper()
+	claudeRefusesResultAfter(t, calls, "", toks...)
+}
+
+// claudeRefusesResultAfter is claudeRefuses with an answer's result line
+// written pause seconds after its message_stop, as a Claude Code busy
+// past its reply may: the reply is over before the turn's result.
+func claudeRefusesResultAfter(t *testing.T, calls, pause string, toks ...string) {
+	t.Helper()
+	wait := ""
+	if pause != "" {
+		wait = "sleep " + pause + "\n    "
+	}
 	refused := `[ -z "` + strings.Join(toks, "") + `" ]`
 	for _, tok := range toks {
 		refused += ` || [ "$tok" = "` + tok + `" ]`
@@ -39,7 +51,7 @@ while read -r line; do
     echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"healthy account"}}}'
     echo '{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}}'
     echo '{"type":"stream_event","event":{"type":"message_stop"}}'
-    echo '{"type":"result","is_error":false,"result":""}'
+    ` + wait + `echo '{"type":"result","is_error":false,"result":""}'
   fi
 done
 `
@@ -276,8 +288,9 @@ func TestClaudeOwnRefusalAfterAFailedRefreshServesAgain(t *testing.T) {
 	if b, _ := os.ReadFile(calls); strings.Count(string(b), "tok-a\n") != 1 {
 		t.Fatalf("run again at once after the refusal: %s", b)
 	}
-	// Claude Code's refresh works again, and the try is due
-	claudeRefuses(t, calls, "tok-none")
+	// Claude Code's refresh works again, and the try is due; its result
+	// comes after the reply, so the fourth is asked before third's result
+	claudeRefusesResultAfter(t, calls, "0.5", "tok-none")
 	loginFile := filepath.Join(filepath.Dir(provider.Path()), "logins.json")
 	edit := func(f func(l map[string]any)) {
 		var logins []map[string]any

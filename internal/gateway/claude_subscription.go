@@ -5851,12 +5851,7 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 		if envelope.Type == "result" {
 			retell, answerAsked = false, false
 			if !envelope.IsError {
-				// a turn that went through on the account's sign-in: a
-				// refusal it had that wasn't known to be one is none
-				// (provider/claude_auth.go)
-				if user, own := ownerAccount(r.owned()); user != "" {
-					provider.NoteClaudeSignInWorked(user, r.loginVersion, own)
-				}
+				r.signInWorked()
 			}
 			defer func() { refusedTill = time.Time{} }() // the next turn's is its own
 			silent, said := !begun, aside
@@ -6165,6 +6160,10 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 			case !stopped:
 				cut = true
 			default:
+				// the reply ends here, before the turn's result: a
+				// request sent right after it is not refused by a
+				// refusal this reply just showed to be none
+				r.signInWorked()
 				r.endSegment()
 			}
 		}
@@ -6193,6 +6192,15 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 		// before anything was sent, else the stream's error event
 		r.emit(Event{Kind: KError, Text: "Claude Code " + r.endedBefore("ended its reply").Error(), Status: http.StatusBadGateway, RequestID: reqID})
 		r.endSegment()
+	}
+}
+
+// signInWorked is a turn of r's that went through on the account's
+// sign-in: a refusal it had that wasn't known to be one is none
+// (provider/claude_auth.go).
+func (r *subscriptionRun) signInWorked() {
+	if user, own := ownerAccount(r.owned()); user != "" {
+		provider.NoteClaudeSignInWorked(user, r.loginVersion, own)
 	}
 }
 
