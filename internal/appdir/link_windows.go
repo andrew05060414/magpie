@@ -55,6 +55,10 @@ func Junction(target, link string) error {
 		os.Remove(link)
 		return err
 	}
+	if err := verifyJunction(link); err != nil {
+		os.Remove(link)
+		return err
+	}
 	return nil
 }
 
