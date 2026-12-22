@@ -276,6 +276,18 @@ func claudeModels() []catalog.Model {
 // A model no account's Claude Code offers, nor models.dev lists (its list
 // not read yet), is unknown, and taken to be listed. ok is false when no
 // Claude Code of the account has said.
+func claudeNeedsCredits(user, model string) bool {
+	cm, found := claudeModelsOf(user)
+	if !found {
+		return false
+	}
+	id := claudeAPIID(model)
+	if id == "" {
+		return false
+	}
+	return slices.ContainsFunc(cm.extra, func(x claudeExtra) bool { return x.id == id && x.credits })
+}
+
 func claudeLists(user, model string) (has, ok bool) {
 	cm, found := claudeModelsOf(user)
 	if !found {
