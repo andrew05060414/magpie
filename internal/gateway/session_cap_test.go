@@ -32,9 +32,9 @@ func (c *sessionTime) on(d time.Duration) {
 func sessionClockHeld(t *testing.T) *sessionTime {
 	t.Helper()
 	c := &sessionTime{now: time.Date(2026, 12, 1, 9, 0, 0, 0, time.Local)}
-	was := sessionClock
-	sessionClock = c.get
-	t.Cleanup(func() { sessionClock = was })
+	was := sessionClock.Load().(func() time.Time)
+	sessionClock.Store(c.get)
+	t.Cleanup(func() { sessionClock.Store(was) })
 	return c
 }
 

@@ -40,7 +40,13 @@ import (
 var sessionIdle = access.SessionIdle
 
 // sessionClock is the time a conversation is counted at; tests move it.
-var sessionClock = time.Now
+// It is atomic because a request can still finish while a test cleanup
+// restores the real clock.
+var sessionClock atomic.Value
+
+func init() { sessionClock.Store(time.Now) }
+
+func sessionNow() time.Time { return sessionClock.Load().(func() time.Time)() }
 
 // capSession is the conversation a request counts as, for a MaxSessions:
 // the agent's, by its affinity id, as stickKey keeps it, a Codex
@@ -118,7 +124,7 @@ func (s *sessionSet) freeAt(owner string) time.Time {
 // the request; kept says it was the conversation's there (it answered),
 // else a conversation it began is forgotten, as if never let in.
 func (s *sessionSet) enter(caps []sessionCap, session string) (leave func(kept bool), full *sessionCap, freeAt time.Time) {
-	now := sessionClock()
+	now := sessionNow()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range caps {
@@ -151,7 +157,7 @@ func (s *sessionSet) enter(caps []sessionCap, session string) (leave func(kept b
 	var once sync.Once
 	return func(kept bool) {
 		once.Do(func() {
-			now := sessionClock()
+			now := sessionNow()
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			for _, in := range ins {
@@ -236,7 +242,7 @@ func (s *Server) convoBusy(cands []candidate, i int, convo string) (here bool, a
 func (s *sessionSet) count(owner string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.active(owner, sessionClock()))
+	return len(s.active(owner, sessionNow()))
 }
 
 // keySessionCaps are the limits a request of who's is held to: its key's
@@ -263,7 +269,7 @@ func keySessionRoute(r *http.Request, pattern string) bool {
 	case strings.HasSuffix(r.URL.Path, "/count_tokens") || strings.HasSuffix(r.URL.Path, ":countTokens"):
 		return false
 	case realtimeUpgrade(r):
-		return pattern == "GET /v1/realtime" || pattern == "GET /realtime"
+		return pattern == "GET /v1/realtime" || pattern == "GET /realtime" || pattern == "GET "+voiceLivePath
 	case r.Method != http.MethodPost:
 		return false
 	}
@@ -322,7 +328,7 @@ func (s *Server) keySessions(mux *routeMux, next http.Handler) http.Handler {
 		}
 		leave, full, freeAt := s.keySessionSet.enter(caps, session)
 		if full != nil {
-			now := sessionClock()
+			now := sessionNow()
 			msg := keySessionsSaid(who, *full, freeAt, now)
 			// the Anthropic and OpenAI SDKs would otherwise retry a 429;
 			// no Retry-After, for a magpie using this one as its remote

@@ -785,3 +785,204 @@ test("live: sign-ins and shares are counted apart", async () => {
   for (let i = 0; i < 30; i++) await visitor(s, "V" + i);
   await share(s);
 });
+
+test("live: shared server sync persists ops idempotently, splices text, stores files, and broadcasts seq", async () => {
+  const s = setup();
+  const sh = await share(s, { server: { scope: "artifact" }, user: {} }, undefined);
+  const v = await visitor(s, "Alice");
+  const sess = await session(s, sh.id, { visitor: v.key });
+  const anonSess = await session(s, sh.id);
+
+  // Live link page enables the session shell for server-only shares
+  const html = await (await page(req("GET", `/a/${sh.id}`), s.env)).text();
+  assert.match(html, /#magpie-share=/);
+
+  // Anonymous viewer cannot mutate server state
+  const deny = await call(s, `/api/shares/${sh.id}/rt/server`, { json: { t: anonSess.token, op: "sync", ops: [{ id: "op1", kind: "set", key: "k", value: 1 }] } });
+  assert.equal(deny.status, 403);
+
+  // Connect WebSocket listener to observe {t: "server", seq} broadcast
+  const A = await open(s, sh.id, sess);
+  A.take();
+
+  // Sync ops twice with same op IDs -> strictly idempotent
+  const ops = [
+    { id: "op_set_1", kind: "set", key: "count", value: 42 },
+    { id: "op_txt_1", kind: "text", key: "doc", textOp: { set: "Hello World" } },
+    { id: "op_txt_2", kind: "text", key: "doc", textOp: { index: 5, delete: 6, insert: " Magpie" } },
+  ];
+  const r1 = await call(s, `/api/shares/${sh.id}/rt/server`, { json: { t: sess.token, op: "sync", sinceSeq: 0, ops } });
+  assert.equal(r1.status, 200);
+  const j1 = await r1.json();
+  assert.equal(j1.seq, 3);
+  assert.equal(j1.state.count, 42);
+  assert.equal(j1.computed.opCount, 3);
+  assert.equal(j1.texts.doc, "Hello Magpie");
+  assert.equal(j1.journal.length, 3);
+  assert.ok(A.take().some((m) => m.t === "server" && m.seq === 3), "broadcasts server seq over WebSocket");
+
+  // Re-sending the same op IDs does not increment seq or duplicate journal rows
+  const r2 = await call(s, `/api/shares/${sh.id}/rt/server`, { json: { t: sess.token, op: "sync", sinceSeq: 0, ops } });
+  const j2 = await r2.json();
+  assert.equal(j2.seq, 3);
+  assert.equal(j2.journal.length, 3);
+
+  // Scoped files put / get / delete
+  const fp = await call(s, `/api/shares/${sh.id}/rt/server`, { json: { t: sess.token, op: "file_put", name: "notes.txt", text: "draft 1", contentType: "text/plain" } });
+  assert.equal(fp.status, 200);
+  assert.equal((await fp.json()).file.name, "notes.txt");
+  const fg = await call(s, `/api/shares/${sh.id}/rt/server`, { json: { t: sess.token, op: "get", sinceSeq: 3 } });
+  assert.equal((await fg.json()).files["notes.txt"].text, "draft 1");
+  const fd = await call(s, `/api/shares/${sh.id}/rt/server`, { json: { t: sess.token, op: "file_delete", name: "notes.txt" } });
+  assert.equal((await fd.json()).deleted, true);
+});
+
+test("live: shared endpoints match OpenAPI paths, run store CRUD, strip Set-Cookie, and block undeclared routes", async () => {
+  const s = setup();
+  const epCaps = {
+    endpoints: {
+      openapi: "3.1.0",
+      paths: {
+        "/ping": { get: { "x-response": { status: 200, headers: { "X-Custom": "ok", "Set-Cookie": "evil=1" }, body: { pong: true } } } },
+        "/items": { get: {}, post: {} },
+        "/items/{id}": { get: {}, patch: {}, delete: {} },
+      },
+    },
+    user: {},
+  };
+  const sh = await share(s, epCaps, undefined);
+  const v = await visitor(s, "Bob");
+  const sess = await session(s, sh.id, { visitor: v.key });
+  const anonSess = await session(s, sh.id);
+
+  // Declarative GET works even for anonymous viewer, and Set-Cookie is stripped
+  const ping = await call(s, `/api/shares/${sh.id}/rt/endpoints`, { json: { t: anonSess.token, method: "GET", path: "/ping" } });
+  assert.equal(ping.status, 200);
+  const pj = await ping.json();
+  assert.equal(pj.status, 200);
+  assert.equal(pj.body.pong, true);
+  assert.equal(pj.headers["x-custom"], "ok");
+  assert.equal(pj.headers["set-cookie"], undefined);
+
+  // Undeclared route is refused
+  const bad = await call(s, `/api/shares/${sh.id}/rt/endpoints`, { json: { t: sess.token, method: "GET", path: "/secret" } });
+  assert.equal(bad.status, 404);
+
+  // Anonymous viewer cannot POST
+  const anonPost = await call(s, `/api/shares/${sh.id}/rt/endpoints`, { json: { t: anonSess.token, method: "POST", path: "/items", body: { name: "Milk" } } });
+  assert.equal(anonPost.status, 403);
+
+  // Signed-in visitor creates, reads, patches, lists, and deletes item via OpenAPI CRUD
+  const created = await (await call(s, `/api/shares/${sh.id}/rt/endpoints`, { json: { t: sess.token, method: "POST", path: "/items", body: { name: "Milk", qty: 1 } } })).json();
+  assert.equal(created.status, 201);
+  assert.equal(created.body.name, "Milk");
+  const itemId = created.body.id;
+
+  const got = await (await call(s, `/api/shares/${sh.id}/rt/endpoints`, { json: { t: anonSess.token, method: "GET", path: `/items/${itemId}` } })).json();
+  assert.equal(got.status, 200);
+  assert.equal(got.body.name, "Milk");
+
+  const patched = await (await call(s, `/api/shares/${sh.id}/rt/endpoints`, { json: { t: sess.token, method: "PATCH", path: `/items/${itemId}`, body: { qty: 3 } } })).json();
+  assert.equal(patched.status, 200);
+  assert.equal(patched.body.qty, 3);
+
+  const listed = await (await call(s, `/api/shares/${sh.id}/rt/endpoints`, { json: { t: anonSess.token, method: "GET", path: "/items" } })).json();
+  assert.equal(listed.status, 200);
+  assert.equal(listed.body.items.length, 1);
+  assert.equal(listed.body.items[0].qty, 3);
+
+  const del = await (await call(s, `/api/shares/${sh.id}/rt/endpoints`, { json: { t: sess.token, method: "DELETE", path: `/items/${itemId}` } })).json();
+  assert.equal(del.status, 200);
+  assert.equal(del.body.deleted, true);
+});
+
+test("live: fine-grained ACL, invite-only gate, access requests, and one-time invite links", async () => {
+  const s = setup();
+  const sh = await share(s);
+  const alice = await visitor(s, "Alice");
+  const bob = await visitor(s, "Bob");
+
+  // Switch share to invite-only with defaultRole "comment"
+  const patch = await call(s, `/api/shares/${sh.id}/access`, {
+    method: "PATCH",
+    token: sh.token,
+    json: { access: "invited", defaultRole: "comment", inviteVisitor: alice.id, inviteRole: "edit" },
+  });
+  assert.equal(patch.status, 200);
+  const st = await patch.json();
+  assert.equal(st.access, "invited");
+  assert.equal(st.defaultRole, "comment");
+  assert.equal(st.acl.length, 1);
+
+  // Alice (invited as edit) gets session with edit role & admin level
+  const aliceSess = await session(s, sh.id, { visitor: alice.key });
+  assert.equal(aliceSess.role, "edit");
+  assert.equal(aliceSess.permissions.canEdit, true);
+  assert.equal(aliceSess.permissions.canComment, true);
+
+  // Bob (uninvited) gets 403 access_required
+  const bobDeny = await call(s, `/api/shares/${sh.id}/session`, { json: { visitor: bob.key } });
+  assert.equal(bobDeny.status, 403);
+  const denyBody = await bobDeny.json();
+  assert.equal(denyBody.error, "access_required");
+  assert.equal(denyBody.canRequest, true);
+
+  // Bob submits an access request, owner approves with role "comment"
+  const reqRes = await call(s, `/api/shares/${sh.id}/requests`, { json: { visitor: bob.key, note: "Please let me review" } });
+  assert.equal(reqRes.status, 201);
+  const reqObj = await reqRes.json();
+  const appr = await call(s, `/api/shares/${sh.id}/requests/${reqObj.id}`, { token: sh.token, json: { decision: "approve", role: "comment" } });
+  assert.equal(appr.status, 200);
+
+  const bobSess = await session(s, sh.id, { visitor: bob.key });
+  assert.equal(bobSess.role, "comment");
+  assert.equal(bobSess.permissions.canComment, true);
+  assert.equal(bobSess.viewer.level, "view");
+
+  // One-time invite link (maxUses: 1): works once, rejected on second use
+  const linkRes = await call(s, `/api/shares/${sh.id}/links`, { token: sh.token, json: { role: "interact", maxUses: 1 } });
+  assert.equal(linkRes.status, 201);
+  const link = await linkRes.json();
+  assert.match(link.url, new RegExp(`#invite=${link.token}$`));
+
+  const carol = await visitor(s, "Carol");
+  const carolSess = await session(s, sh.id, { visitor: carol.key, invite: link.token });
+  assert.equal(carolSess.role, "interact");
+
+  const dave = await visitor(s, "Dave");
+  const daveDeny = await call(s, `/api/shares/${sh.id}/session`, { json: { visitor: dave.key, invite: link.token } });
+  assert.equal(daveDeny.status, 403, "one-time invite link cannot be redeemed twice");
+});
+
+test("live: shared comments enforce role permissions and broadcast updates", async () => {
+  const s = setup();
+  const sh = await share(s);
+  const alice = await visitor(s, "Alice");
+  const aliceSess = await session(s, sh.id, { visitor: alice.key });
+  const anonSess = await session(s, sh.id);
+
+  // Connect WebSocket to verify {t: "comments"} broadcast
+  const A = await open(s, sh.id, aliceSess);
+  A.take();
+
+  // Anonymous view-only user cannot post comments
+  const anonDeny = await call(s, `/api/shares/${sh.id}/rt/comments`, { json: { t: anonSess.token, op: "create", text: "nope" } });
+  assert.equal(anonDeny.status, 403);
+
+  // Signed-in visitor creates thread, replies, resolves, and lists
+  const created = await call(s, `/api/shares/${sh.id}/rt/comments`, { json: { t: aliceSess.token, op: "create", text: "Great chart!" } });
+  assert.equal(created.status, 200);
+  const cObj = await created.json();
+  assert.ok(A.take().some((m) => m.t === "comments"), "broadcasts comments update");
+
+  const rep = await call(s, `/api/shares/${sh.id}/rt/comments`, { json: { t: aliceSess.token, op: "reply", thread: cObj.threadId, text: "Agreed" } });
+  assert.equal(rep.status, 200);
+
+  const resv = await call(s, `/api/shares/${sh.id}/rt/comments`, { json: { t: aliceSess.token, op: "resolve", thread: cObj.threadId, resolved: true } });
+  assert.equal(resv.status, 200);
+
+  const list = await (await call(s, `/api/shares/${sh.id}/rt/comments`, { json: { t: anonSess.token, op: "list" } })).json();
+  assert.equal(list.threads.length, 1);
+  assert.equal(list.threads[0].resolved, true);
+  assert.equal(list.threads[0].comments.length, 2);
+});
