@@ -437,18 +437,14 @@ func outsideShapes(s string, found []span) []span {
 			}
 			in = lower
 		}
-		for i := 0; ; {
-			a := strings.Index(in[i:], f)
-			if a < 0 {
-				break
-			}
-			a += i
-			z := a + len(f)
-			found = slices.DeleteFunc(found, func(x span) bool { return x.start < z && x.end > a })
-			if len(found) == 0 {
-				return found
-			}
-			i = z
+		// f is looked for only where it would touch a find, not in the whole
+		// text: a session holds thousands of made-up keys, and each of them
+		// read a body of megabytes from end to end
+		found = slices.DeleteFunc(found, func(x span) bool {
+			return strings.Contains(in[max(0, x.start-len(f)+1):min(len(in), x.end+len(f)-1)], f)
+		})
+		if len(found) == 0 {
+			return found
 		}
 	}
 	return found
