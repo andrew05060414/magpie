@@ -468,7 +468,7 @@ func TestArtifactsGuideTool(t *testing.T) {
 	}
 }
 
-// Claude Code and Antigravity load an always-loaded tool whole into every
+// Claude Code loads an always-loaded tool whole into every
 // turn of every session, one that never publishes a page too (czr on
 // Discord: ~2.4K tokens a turn, most of it publish's capabilities, which
 // told every page call the guide tells). Publish alone is always loaded

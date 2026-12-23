@@ -110,7 +110,8 @@ func memoryMCPTools() []any {
 			// declared whole, never behind the agent's own tool search
 			// (hubAlwaysLoaded): Codex, Antigravity and agy show a deferred
 			// server's tools by name only, and their agents never searched
-			// memory, its "when starting work" unread (af3g453f on X)
+			// memory, its "when starting work" unread (af3g453f on X).
+			// Antigravity's still is: marked, it could lose the tool (#9548)
 			"_meta": hubAlwaysLoadMeta(),
 		},
 		map[string]any{

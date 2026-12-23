@@ -175,7 +175,8 @@ an agent that defers MCP tools behind a search shows a server as one line,
 and a skill of the user's for diagrams then wins (Pi 1.6 with archify,
 owner 11-24). So the publish tool is declared like a built-in tool
 wherever it goes: its `_meta` marks it always loaded (`anthropic/alwaysLoad`
-for Claude Code, `antigravity/alwaysLoad` for Antigravity), the MCP router
+for Claude Code; not `antigravity/alwaysLoad`, which makes Antigravity drop
+it when many global skills are installed, #9548), the MCP router
 lists it beside `find_tools` and `call_tool` when it gives tools on demand
 (`hubAlwaysLoaded`, [MCP router](mcp-router.md)), and Pi, which reads no
 `_meta`, is given `toolExposure` with `"direct"` for `publish_artifact`,
