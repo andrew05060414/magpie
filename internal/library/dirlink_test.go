@@ -32,3 +32,32 @@ func TestLinkMadeIsReadThrough(t *testing.T) {
 		t.Errorf("the skill isn't read through the link: %v", err)
 	}
 }
+
+// #9558: a relink back to a link that doesn't read through leaves the
+// marked copy the agent already reads, edits and all, and no half-made
+// link beside it.
+func TestUnreadableRelinkKeepsTheCopy(t *testing.T) {
+	h := sandbox(t)
+	skill(t, skillDir("pdf"), "pdf", "Read PDFs")
+	p := filepath.Join(h, ".claude/skills/pdf")
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	was := linkReads
+	linkReads = func(link string) bool { return false }
+	defer func() { linkReads = was }()
+	if err := link(p, "pdf"); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(p, "notes.md"), "my notes\n")
+	if ok, err := relink("claude", p, "pdf"); ok || err != nil {
+		t.Fatalf("relink to an unreadable link said %v, %v", ok, err)
+	}
+	if got := read(t, filepath.Join(p, "notes.md")); got != "my notes\n" {
+		t.Errorf("the copy's edit is gone: %q", got)
+	}
+	if _, err := os.Lstat(filepath.Join(p, marker)); err != nil {
+		t.Errorf("the copy isn't marked any more: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(p), ".pdf.magpie-link")); !os.IsNotExist(err) {
+		t.Errorf("the unreadable link was left beside the copy: %v", err)
+	}
+}

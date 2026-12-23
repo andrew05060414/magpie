@@ -1,6 +1,7 @@
 package library
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -174,6 +175,42 @@ func TestHandOverFound(t *testing.T) {
 	// none at all: an error, and nothing changes
 	if _, err := HandOverSkills([]string{"nope"}); err == nil {
 		t.Error("handing over nothing there said nothing")
+	}
+}
+
+// #9558: when the move into the library fails at its last rename, the
+// folder goes back first and the library's link to it is made again after:
+// a link made to a folder not back yet doesn't read through and is taken
+// away, which left the library with no link to the skill.
+func TestMoveInFailureLinksBack(t *testing.T) {
+	h := sandbox(t)
+	from := filepath.Join(h, ".agents/skills/orchestration")
+	lib := filepath.Join(h, "library/skills/orchestration")
+	skill(t, from, "orchestration", "Orchestrate")
+	os.MkdirAll(filepath.Dir(lib), 0o755)
+	if err := dirLink(from, lib); err != nil {
+		t.Skipf("no link here: %v", err)
+	}
+	was := skillRename
+	defer func() { skillRename = was }()
+	refused := errors.New("refused")
+	skillRename = func(a, b string) error {
+		if b == lib {
+			return refused
+		}
+		return os.Rename(a, b)
+	}
+	if _, err := moveIn(from, lib); !errors.Is(err, refused) {
+		t.Fatalf("moveIn said %v, want the refused rename", err)
+	}
+	if !realFolder(from) {
+		t.Error("the folder isn't back where it was")
+	}
+	if !linked(lib) {
+		t.Fatal("the library's link to the folder is gone")
+	}
+	if _, err := os.Stat(filepath.Join(lib, "SKILL.md")); err != nil {
+		t.Errorf("the skill isn't read through the library's link: %v", err)
 	}
 }
 
