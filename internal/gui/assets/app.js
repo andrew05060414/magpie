@@ -16230,7 +16230,7 @@ function renderQuotas(lazy) {
       const credits = !brief && !history && creditsRow(sub, "quota-credits");
       if (credits) box.append(credits);
     };
-    for (const sub of subs) if (!sub.bare) part(sub, subs);
+    for (const sub of subs) part(sub, subs);
     if (first.bound) drawBound(card, first, part);
     // in the head, of the keys in sight (the foot's has the folded)
     if (several) {
@@ -16372,7 +16372,7 @@ function byUsageOrder(list) {
   const order = state.settings?.usageOrder || [];
   const rank = (k) => { const i = order.indexOf(k); return i < 0 ? order.length : i; };
   // a Remote magpie's card at the earlier of its own place and its
-  // computer's card's (remoteGroups); on that card, in its own order. One
+  // computer's (an order saved when its cards were one). One
   // merged into another (usageBoundTo) likewise at the earlier of its own
   // and its host's: a card made for a host with none of its own, dragged,
   // is saved by the host's id, and went back to where the merged one was

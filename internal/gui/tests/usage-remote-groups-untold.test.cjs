@@ -71,16 +71,14 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         page.on("pageerror", (e) => errors.push(e.message));
         await page.route("**/*", serve(lang));
         await page.goto("http://magpie.test/?view=usage");
-        const office = page.locator('.subscription-card[data-provider="office"]');
-        await office.waitFor();
+        const office = page.locator('.subscription-card[data-provider^="office/"]');
+        await office.first().waitFor();
         await page.waitForFunction(() => !document.querySelector("#subscriptionUsage .skeleton"));
-        const got = await office.evaluate((c) => ({
-          head: c.querySelector(":scope > .subscription-head b").textContent,
-          boxes: [...c.querySelectorAll(":scope > .subscription-bound > .subscription-account b")].map((b) => b.textContent),
-          text: c.textContent,
+        const got = await office.evaluateAll((cs) => ({
+          heads: cs.map((c) => c.querySelector(":scope > .subscription-head b").textContent),
+          text: cs.map((c) => c.textContent).join("\n"),
         }));
-        assert.equal(got.head, "Office");
-        assert.deepEqual(got.boxes, ["GLM Coding", name], `${width}px`);
+        assert.deepEqual(got.heads, ["GLM Coding · Office", `${name} · Office`], `${width}px`);
         assert.ok(got.text.includes(why), `${width}px: ${got.text}`);
         if (lang !== "en") assert.ok(!/remote magpie|providers|Routing groups/.test(got.text), `${width}px, English left: ${got.text}`);
         assert.deepEqual(errors, []);
