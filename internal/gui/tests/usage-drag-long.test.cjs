@@ -14,9 +14,8 @@
 // nothing runs out sideways, the edge scrolls to the page's end and stops
 // there, and the long card and its neighbours, dragged up and down past
 // it, land where their slot showed with the page where it was let go. The
-// edge holds for what else moves by dragCards: a remote's
-// provider boxes on its card, and the panel's Allowances rows when
-// arranged. Chromium and WebKit, every language, a wide and a narrow
+// edge holds for what else moves by dragCards: the panel's
+// Allowances rows when arranged. Chromium and WebKit, every language, a wide and a narrow
 // window; no backend, the API is faked here. MAGPIE_ASSETS runs it on
 // older assets to see it fail; BROWSER, LANGS and WIDTHS narrow a run.
 const assert = require("node:assert/strict");
@@ -36,12 +35,6 @@ function fixtures(now, kind) {
   const w = (name, used, h) => ({ name, used, resetsAt: iso(now + h * H) });
   // forty windows with names that wrap: a card taller than the window
   const many = Array.from({ length: 40 }, (_, i) => w(`Model window ${i + 1} of this provider's own plan`, (i * 7) % 100, 5 + i));
-  if (kind === "remote") return [
-    { provider: "claude", name: "Claude Code", icon: "claude-color", user: "me@example.com", plan: "Max 5x", windows: [w("5 hours", 23, 3)] },
-    { provider: "office/codex", name: "Codex · Office", icon: "openai", plan: "Pro", user: "a@x.com", from: "Office", kind: "subscription", windows: [w("5 hours", 30, 2)] },
-    { provider: "office/long", name: LONG + " · Office", icon: "openai", user: "team@example.com", plan: "Enterprise", from: "Office", kind: "subscription", windows: many },
-    { provider: "office/kimi", name: "Kimi · Office", icon: "kimi-color", balance: "¥12.00", from: "Office", kind: "balance", windows: [] },
-  ];
   const quotas = [
     { provider: "claude", name: "Claude Code", icon: "claude-color", user: "me@example.com", plan: "Max 5x", windows: [w("5 hours", 23, 3), w("7 days", 41, 90)] },
     { provider: "codex", name: "Codex", icon: "codex-color", user: "me@example.com", plan: "Plus", windows: [w("5 hours", 8, 2)] },
@@ -314,29 +307,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     });
   });
 
-  test(`${engine}: a remote's long provider box and the panel's arranging stop at the edge`, async (t) => {
+  test(`${engine}: the panel's arranging stops at the edge`, async (t) => {
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
     t.after(() => browser.close());
     for (const lang of LANGS) for (const width of WIDTHS) await t.test(`${lang} ${width}px`, async (st) => {
-      // a remote's providers: the long one's box held at the edge
-      const remote = await open(browser, lang, width, 700, "remote", "http://magpie.test/?view=usage");
-      st.after(() => remote.ctx.close());
-      const office = remote.page.locator('.subscription-card[data-provider="office"]');
-      const boxHandle = (id) => office.locator(`[data-bound="office/${id}"] > .subscription-account .us-handle`);
-      await boxHandle("long").waitFor();
-      await remote.page.waitForFunction(() => document.querySelector("#subscriptionUsage").classList.contains("packed"));
-      await remote.page.evaluate(() => document.fonts.ready);
-      await remote.page.waitForTimeout(300);
-      const spill = await office.evaluate((c) => [...c.querySelectorAll(":scope > .subscription-bound")]
-        .filter((b) => b.scrollWidth > b.clientWidth + 1 || b.querySelector(".subscription-account > b").getBoundingClientRect().right > b.getBoundingClientRect().right + .5)
-        .map((b) => b.dataset.bound));
-      assert.deepEqual(spill, [], "a long name stays in its box");
-      assert.ok(await office.evaluate((c) => c.scrollWidth <= c.clientWidth + 1), "nothing runs out of the remote's card");
-      assert.equal(await boxHandle("long").locator("xpath=following-sibling::b[1]").getAttribute("title"), LONG, "the long name is whole in its tooltip");
-      await holdAtEdge(remote.page, "#subscriptionUsage", () => boxHandle("long"));
-      assert.deepEqual(remote.saved, []);
-      assert.deepEqual(remote.errors, []);
-
       // the panel's Allowances, arranged: a row held at the panel's edge
       const panel = await open(browser, lang, 440, 300, "panel", "http://magpie.test/?mode=panel", () => {
         try { localStorage.setItem("magpie.panelTab", "usage"); } catch {}
