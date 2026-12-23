@@ -468,12 +468,36 @@ func TestHubOnDemandKeepsAlwaysLoaded(t *testing.T) {
 	if got := listedNames(t, readMCP(t, hubPost(h, "opencode", here, toolsList))); !slices.Equal(got, []string{hubFindTool, hubCallTool, want, hubCodeTool}) {
 		t.Fatalf("listed %v", got)
 	}
-	if !strings.Contains(body, `"anthropic/alwaysLoad":true`) || !strings.Contains(body, `"antigravity/alwaysLoad":true`) {
+	if !strings.Contains(body, `"anthropic/alwaysLoad":true`) {
 		t.Fatalf("the publish tool's _meta is gone: %s", body)
 	}
 	delete(pub, "_meta")
 	if got := listedNames(t, readMCP(t, hubPost(h, "opencode", here, toolsList))); !slices.Equal(got, []string{hubFindTool, hubCallTool, hubCodeTool}) {
 		t.Fatalf("without the mark, listed %v", got)
+	}
+}
+
+// Antigravity drops a tool marked always loaded that doesn't fit what the
+// user's global skills leave of its budget, and loads it no other way:
+// "tool publish_artifact is not enabled for server" (#9548). Unmarked, it
+// is called through call_mcp_tool. So no tool of magpie's carries the mark,
+// through the router or from `magpie mcp` alone.
+func TestNoToolMarkedForAntigravity(t *testing.T) {
+	tools := append(artifactsMCPTools(), memoryMCPTools()...)
+	tools = append(tools, hubSkillSpec(""))
+	claude := 0
+	for _, x := range tools {
+		m := x.(map[string]any)
+		meta, _ := m["_meta"].(map[string]any)
+		if _, ok := meta["antigravity/alwaysLoad"]; ok {
+			t.Errorf("%s is marked always loaded for Antigravity", m["name"])
+		}
+		if meta["anthropic/alwaysLoad"] == true {
+			claude++
+		}
+	}
+	if claude != 3 {
+		t.Errorf("%d tools are marked for Claude Code, not publish_artifact, memory_search and get_skill", claude)
 	}
 }
 
@@ -512,7 +536,7 @@ func TestHubMemorySearchAlwaysLoaded(t *testing.T) {
 		var name string
 		json.Unmarshal(x["name"], &name)
 		if strings.HasPrefix(name, memoryServerName+"__") {
-			marked[name] = strings.Contains(string(x["_meta"]), `"anthropic/alwaysLoad":true`) && strings.Contains(string(x["_meta"]), `"antigravity/alwaysLoad":true`)
+			marked[name] = strings.Contains(string(x["_meta"]), `"anthropic/alwaysLoad":true`)
 		}
 	}
 	if !marked[want] {

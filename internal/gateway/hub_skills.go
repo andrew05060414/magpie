@@ -185,7 +185,7 @@ func hubSkillSpec(where string) map[string]any {
 				"file": map[string]any{"type": "string", "description": "A file of the skill's folder, by its path there (scripts/run.py); empty gives SKILL.md and the list"},
 			},
 		},
-		"_meta": map[string]any{hubAlwaysClaude: true, hubAlwaysAgy: true},
+		"_meta": hubAlwaysLoadMeta(),
 	}
 }
 

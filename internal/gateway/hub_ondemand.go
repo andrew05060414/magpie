@@ -226,13 +226,19 @@ func hubOnDemandSpecs(where string, ss []HubServer) []any {
 // behind tool search"), Antigravity "antigravity/alwaysLoad"; the hub
 // keeps it listed beside find_tools and call_tool, and Pi, which reads no
 // _meta, is given it as toolExposure "direct" (library's piDirect).
+// Magpie's own tools carry Claude Code's mark only: once the user's global
+// skills fill Antigravity's budget, it drops a marked tool that is too big
+// instead of loading it lazily, and call_mcp_tool then says it "is not
+// enabled for server" (#9548: with 60 skills agy 1.5.27 dropped
+// publish_artifact and memory_search, 1.6.1 and 1.6.3 publish_artifact).
+// Unmarked, the prompt names it and call_mcp_tool runs it.
 const (
 	hubAlwaysClaude = "anthropic/alwaysLoad"
 	hubAlwaysAgy    = "antigravity/alwaysLoad"
 )
 
 func hubAlwaysLoadMeta() map[string]any {
-	return map[string]any{hubAlwaysClaude: true, hubAlwaysAgy: true}
+	return map[string]any{hubAlwaysClaude: true}
 }
 
 // hubAlwaysLoaded is whether t's server marks it always loaded.
