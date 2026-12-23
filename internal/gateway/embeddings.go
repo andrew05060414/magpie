@@ -179,11 +179,27 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		cs, pl := s.planGroup(keyRouted(access.Caller(r.Context()), g.Live()), ms, provider.Chat)
 		if len(cs) > 0 {
 			tries = cs
+		} else if slices.ContainsFunc(pl.left, func(w Weighed) bool { return w.Capped > 0 }) &&
+			!slices.ContainsFunc(pl.left, func(w Weighed) bool { return !w.Barred && !w.Held && w.Capped == 0 && !w.StandIn && !plainUnlisted(w) }) {
+			msg, _ := cappedError(asked, pl.left, time.Now())
+			call.Status, call.Error = http.StatusTooManyRequests, msg
+			writeError(w, provider.Chat, http.StatusTooManyRequests, msg)
+			call.refused = true
+			s.record(call)
+			return
 		} else if slices.ContainsFunc(pl.left, func(w Weighed) bool { return w.HeldBy != "" }) {
 			// every account a group in it may use is none it has
 			msg := groupsHeldError(asked, pl.left)
 			call.Status, call.Error = 403, msg
 			writeError(w, provider.Chat, 403, msg)
+			call.refused = true
+			s.record(call)
+			return
+		} else if slices.ContainsFunc(pl.left, func(w Weighed) bool { return w.Barred }) &&
+			!slices.ContainsFunc(pl.left, func(w Weighed) bool { return !w.Barred && !w.StandIn && !plainUnlisted(w) }) {
+			msg := barredError(asked, pl.left)
+			call.Status, call.Error = http.StatusForbidden, msg
+			writeError(w, provider.Chat, http.StatusForbidden, msg)
 			call.refused = true
 			s.record(call)
 			return

@@ -31,6 +31,13 @@ func dirLink(target, link string) error {
 // symlink is os.Symlink; a test has it refused as without Developer Mode.
 var symlink = os.Symlink
 
+// verifyJunction reads through the mount point. A test can make traversal fail
+// with the Windows error raised by an untrusted mount point.
+var verifyJunction = func(link string) error {
+	_, err := os.Stat(link)
+	return err
+}
+
 // Junction makes link a junction to the folder target: an empty folder
 // given a mount-point reparse point. Nothing is left at link when it fails.
 func Junction(target, link string) error {
@@ -45,6 +52,10 @@ func Junction(target, link string) error {
 		return err
 	}
 	if err := setMountPoint(link, abs); err != nil {
+		os.Remove(link)
+		return err
+	}
+	if err := verifyJunction(link); err != nil {
 		os.Remove(link)
 		return err
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -842,10 +843,17 @@ func TestDshCheckSaysWhenNoCatalogAndAProfilesStartIsMagpies(t *testing.T) {
 
 // Without dsh, a round reads nothing: it built magpie's whole catalog every
 // 30 s for no patch list, ~34 MB a minute of garbage in a magpie at rest.
+// On Windows each of the round's nine environment reads converts the name
+// to UTF-16 and the value back (syscall.Getenv), ~23 allocations a round
+// that Unix's Getenv doesn't make: 56 there, against a catalog's ~17 MB.
 func TestDshRoundWithoutDshBuildsNoCatalog(t *testing.T) {
 	_, dir, _ := dshRouteHome(t)
 	os.RemoveAll(dir)
-	if n := testing.AllocsPerRun(5, func() { dshWiredOnce() }); n > 50 {
+	most := 50.0
+	if runtime.GOOS == "windows" {
+		most = 100
+	}
+	if n := testing.AllocsPerRun(5, func() { dshWiredOnce() }); n > most {
 		t.Fatalf("a round without dsh made %.0f allocations", n)
 	}
 }

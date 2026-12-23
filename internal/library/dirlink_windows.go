@@ -22,7 +22,7 @@ import (
 // machines — is taken away and said, so the caller's copy way has the
 // skill there, not a success the agents can't use.
 func dirLink(target, link string) error {
-	err := os.Symlink(target, link)
+	err := skillSymlink(target, link)
 	if err == nil {
 		if linkReads(link) {
 			return nil
@@ -44,5 +44,9 @@ func dirLink(target, link string) error {
 	return errUnread
 }
 
-// junction is appdir.Junction: a junction to the folder target.
-func junction(target, link string) error { return appdir.Junction(target, link) }
+// skillSymlink is os.Symlink and junction appdir.Junction, a junction to
+// the folder target; a test has either refuse.
+var (
+	skillSymlink = os.Symlink
+	junction     = appdir.Junction
+)

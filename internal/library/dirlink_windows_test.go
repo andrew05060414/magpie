@@ -3,9 +3,12 @@
 package library
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
 
 // #973: a junction, what Windows links with when symlinks aren't allowed,
@@ -117,5 +120,57 @@ func TestUnreadableLinkIsNoSuccess(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(p, marker)); err != nil {
 		t.Errorf("the copy isn't marked: %v", err)
+	}
+}
+
+// #9558: an unreadable junction must fall back to a managed copy, and a
+// failed relink must leave an existing managed copy in place.
+func TestUnreadableLinkFallsBackAndRelinkKeepsCopy(t *testing.T) {
+	h := sandbox(t)
+	skill(t, skillDir("pdf"), "pdf", "Read PDFs")
+	p := filepath.Join(h, ".claude/skills/pdf")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	oldSymlink, oldJunction, oldReads := skillSymlink, junction, linkReads
+	skillSymlink = func(string, string) error {
+		return &os.LinkError{Op: "symlink", Err: windows.ERROR_PRIVILEGE_NOT_HELD}
+	}
+	junction = func(_, link string) error { return os.Mkdir(link, 0o755) }
+	linkReads = func(string) bool { return false }
+	t.Cleanup(func() {
+		skillSymlink, junction, linkReads = oldSymlink, oldJunction, oldReads
+	})
+
+	if err := link(p, "pdf"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(p, "SKILL.md")); err != nil {
+		t.Fatalf("copy fallback isn't readable: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(p, marker)); err != nil {
+		t.Fatalf("copy fallback isn't marked: %v", err)
+	}
+	if fi, err := os.Lstat(p); err != nil || !fi.IsDir() || linkEntry(fi) {
+		t.Fatalf("copy fallback isn't a regular directory: %v %v", fi, err)
+	}
+
+	write(t, filepath.Join(p, "notes.md"), "keep this copy\n")
+	ok, err := relink("claude", p, "pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok {
+		t.Fatal("relink reported success for an unreadable link")
+	}
+	if _, err := os.Stat(filepath.Join(p, "notes.md")); err != nil {
+		t.Fatalf("relink removed the existing copy: %v", err)
+	}
+	if got := read(t, filepath.Join(p, "notes.md")); got != "keep this copy\n" {
+		t.Fatalf("existing copy changed: %q", got)
+	}
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(p), ".pdf.magpie-link")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed relink left its temporary link: %v", err)
 	}
 }
