@@ -647,9 +647,6 @@ func codexIn(at place) *Agent {
 		return deskList()
 	}
 	var dropSubEffort func() error
-	// voice sends the WebSocket of a Codex voice call to magpie while it is
-	// Codex's provider, and takes that back where it isn't (codex_voice.go)
-	voice := func() error { return codexVoiceSync(at, path, asProvider()) }
 	// keep the effort valid for the model: one set that the model doesn't
 	// take becomes the model's nearest (xhigh on a group of high and max
 	// becomes max, codexcat.ModelDefault), not the middle of the road. One
@@ -682,10 +679,7 @@ func codexIn(at place) *Agent {
 		if err := deskList(); err != nil {
 			return err
 		}
-		if err := dropSubEffort(); err != nil {
-			return err
-		}
-		return voice()
+		return dropSubEffort()
 	}
 	// magpie as a provider Codex can name; its threads started on magpie do
 	// Codex's background compaction, as Settings has it (#2490): written
@@ -2070,9 +2064,6 @@ func codexIn(at place) *Agent {
 			}
 			dropList()
 			forget(at.key("codex.model"), at.key("codex.effort"), at.key("codex.effort_set"), at.key("codex.provider"), at.key("codex.catalog"), at.key("codex.out"), at.key("codex.joined"), at.key("codex.beside"), at.key("codex.brought"))
-			if err := voice(); err != nil {
-				return err
-			}
 			return deskList()
 		}
 		// magpie API: magpie stays Codex's provider whichever model is the
@@ -2400,13 +2391,6 @@ func codexIn(at place) *Agent {
 				}
 				took = true
 			}
-			if codexVoiceAt(get(codexVoiceKey)) {
-				if err := edit.DelTOMLTop(path, codexVoiceKey); err != nil {
-					return false, err
-				}
-				forget(at.key(codexVoiceMark))
-				took = true
-			}
 			return took, nil
 		},
 		OwnVia: codexOwnViaMagpie,
@@ -2459,10 +2443,6 @@ func codexIn(at place) *Agent {
 				return err
 			}
 			if err := asyncCompaction(routed()); err != nil {
-				return err
-			}
-			// a config an older magpie wired gets it here, with no reconnect
-			if err := voice(); err != nil {
 				return err
 			}
 			// model_provider = "magpie" left with its table gone (taken by
@@ -2946,12 +2926,7 @@ func codexIn(at place) *Agent {
 		a.viaProxy = func() (bool, bool, string, string) { return codexThroughProxy(path, at.gw()) }
 	}
 	// in a distro too: its way to Windows moves (wslFindVia)
-	a.move = func(from, to string) error {
-		if err := codexMoveGateway(path, from, to); err != nil {
-			return err
-		}
-		return voice()
-	}
+	a.move = func(from, to string) error { return codexMoveGateway(path, from, to) }
 	return a
 }
 

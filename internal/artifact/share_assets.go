@@ -111,7 +111,7 @@ var (
 // the background, after one was uploaded or deleted. One not shared, or
 // with sharing off, has nothing to do.
 func assetsChanged(id string) {
-	if s, _ := Shared(id); s == nil || s.site() == "" {
+	if s, _ := Shared(id); s == nil || ShareSite() == "" {
 		return
 	}
 	if _, ok := queued.LoadOrStore(id, true); ok {
@@ -125,12 +125,13 @@ func assetsChanged(id string) {
 		// a change from here on queues another
 		queued.Delete(id)
 		s, err := Shared(id)
-		if err != nil || s == nil || s.site() == "" {
+		site := ShareSite()
+		if err != nil || s == nil || site == "" {
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		if err := syncAssets(ctx, s.site(), id, s); errors.Is(err, errShareNotFound) {
+		if err := syncAssets(ctx, site, id, s); errors.Is(err, errShareNotFound) {
 			sharedGone(id, err)
 		} else if err != nil {
 			log.Printf("artifact %s: its shared copy's assets: %v", id, err)

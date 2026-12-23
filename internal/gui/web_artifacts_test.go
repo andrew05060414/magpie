@@ -91,8 +91,7 @@ func TestWebArtifactsSignedIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// (runtime.js itself has "_api" in it: it is the config that names none)
-	if !strings.Contains(body, `"shared":true`) || strings.Contains(body, tok) || !strings.Contains(body, `"api":""`) || strings.Contains(body, `_api"`) {
+	if !strings.Contains(body, `"shared":true`) || strings.Contains(body, tok) || strings.Contains(body, "_api") {
 		t.Errorf("the page's runtime: %s", body)
 	}
 	// its own files, asked for from its opaque origin with no cookie

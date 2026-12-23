@@ -34,7 +34,6 @@ func TestCallBinStructFieldCounts(t *testing.T) {
 		reflect.TypeFor[claudeWindowEntry]():  2,
 		reflect.TypeFor[claudeContribution](): 10,
 		reflect.TypeFor[claudeUsageVersion](): 3,
-		reflect.TypeFor[claudeToolCall]():     2,
 		reflect.TypeFor[claudeToolUsage]():    5,
 		reflect.TypeFor[claudeToolVersion]():  2,
 		reflect.TypeFor[cxRun]():              22,
@@ -197,10 +196,10 @@ func TestCallBinRoundTripAndCorruption(t *testing.T) {
 			{Key: "k1", M: &claudeContribution{
 				Request: "req1", Usage: &uv, Updated: tTZ, Previous: []claudeUsageVersion{uv},
 				ReplyDay: "2026-05-02", Replied: true,
-				Tools: claudeTools{
-					{"t1", claudeToolUsage{At: tUTC, Updated: tTZ, Name: "bash", Skill: "s", Previous: []claudeToolVersion{{Name: "old", Skill: "os"}}}},
+				Tools: map[string]claudeToolUsage{
+					"t1": {At: tUTC, Updated: tTZ, Name: "bash", Skill: "s", Previous: []claudeToolVersion{{Name: "old", Skill: "os"}}},
 				},
-				Call: 3, Began: tUTC, Blocks: claudeBlockIDs{"b1", "b2"},
+				Call: 3, Began: tUTC, Blocks: map[string]bool{"b1": true, "b2": false},
 			}},
 			{Key: "k-nil", M: nil},
 		},

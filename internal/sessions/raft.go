@@ -58,7 +58,7 @@ func raftFilesIn(dir string) []file {
 // bare id is a key too: without it the same session was a row under its
 // folder and again a gateway-only row.
 func GatewayKeys(s Session) []string {
-	k := append(make([]string, 0, 3+len(s.Copies)+len(s.Subs)), s.Agent+"|"+s.ID)
+	k := []string{s.Agent + "|" + s.ID}
 	if s.Agent == "raft" {
 		k = append(k, "pi|"+s.ID)
 	}
@@ -69,13 +69,12 @@ func GatewayKeys(s Session) []string {
 		k = append(k, s.Agent+"|"+id)
 	}
 	for _, id := range s.Subs {
-		k = append(k, s.Agent+"|"+id)
-		if bare, ok := bareRequestID(s.Agent, id); ok {
-			k = append(k, s.Agent+"|"+bare)
+		for _, rid := range requestIDs(s.Agent, id) {
+			k = append(k, s.Agent+"|"+rid)
 		}
 	}
-	if bare, ok := bareRequestID(s.Agent, s.ID); ok {
-		k = append(k, s.Agent+"|"+bare)
+	for _, rid := range requestIDs(s.Agent, s.ID)[1:] {
+		k = append(k, s.Agent+"|"+rid)
 	}
 	return k
 }
@@ -87,17 +86,10 @@ func GatewayKeys(s Session) []string {
 // list, its spend and the management page agree on which gateway record
 // is a session here (#5754).
 func requestIDs(agent, id string) []string {
-	if bare, ok := bareRequestID(agent, id); ok {
-		return []string{id, bare}
+	if agent == "zcode" {
+		if bare := zcodeBareID(id); bare != id {
+			return []string{id, bare}
+		}
 	}
 	return []string{id}
-}
-
-// bareRequestID is the other id requestIDs gives, when there is one.
-func bareRequestID(agent, id string) (string, bool) {
-	if agent != "zcode" {
-		return "", false
-	}
-	bare := zcodeBareID(id)
-	return bare, bare != id
 }

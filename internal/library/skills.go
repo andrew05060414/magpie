@@ -96,10 +96,6 @@ type Skill struct {
 	// as it was (BeiWeiji on X). This computer's own: a sync never carries
 	// it, and keeps it for the same skill (Put).
 	Home *SkillHome `json:"home,omitempty"`
-	// Calls are the skills of its source its SKILL.md calls, as found
-	// when it was added (skill_calls.go): the page names those the
-	// library doesn't have, or doesn't give the agents this goes to.
-	Calls []SkillCall `json:"calls,omitempty"`
 }
 
 // SkillHome is where a skill brought in from the agents was (Skill.Home).
@@ -1265,9 +1261,6 @@ type Candidate struct {
 	Links bool `json:"links,omitempty"`
 	// Scan is the skill check of its files (skill_scan.go)
 	Scan *skillscan.Report `json:"scan,omitempty"`
-	// Calls are the paths of the other candidates its SKILL.md calls
-	// (skill_calls.go): the picker offers to pick them too
-	Calls []string `json:"calls,omitempty"`
 }
 
 // Probe is what was found at a source.
@@ -1280,9 +1273,6 @@ type Probe struct {
 	Left []LeftOut `json:"left,omitempty"`
 	root string    // the folder the candidates' paths are in
 	src  Source
-	// calls are what each candidate, by path, calls of every skill in
-	// the download (noteCalls): an install keeps them as Skill.Calls
-	calls map[string][]SkillCall
 }
 
 var probes = struct {
@@ -1883,7 +1873,6 @@ func probeSkills(ctx context.Context, input, name string) (*Probe, error) {
 		}
 	}
 	noteFrom(p.src, p.root, p.Candidates)
-	noteCalls(p)
 	return p, nil
 }
 
@@ -2093,11 +2082,6 @@ func installFrom(l *Library, p *Probe, paths, agents []string, shown bool, in *i
 				s.Source, s.Gone = &moved, ""
 				forgetCheck(s.Name)
 			}
-			// one added before calls were kept takes them now, from its
-			// repository or, linked, the folder it is in
-			if s.Calls == nil && (sameRepo(s.Source, src) || src.Kind == "folder" && s.Source != nil && s.Source.Kind == "folder") {
-				s.Calls = p.calls[c.Path]
-			}
 			in.had = append(in.had, s.Name)
 			l.offered(p, c.Path, shown)
 			continue
@@ -2109,7 +2093,6 @@ func installFrom(l *Library, p *Probe, paths, agents []string, shown bool, in *i
 				in.skip(c.Name, err)
 				continue
 			}
-			s.Calls = p.calls[c.Path]
 			in.linked = append(in.linked, name)
 			if kept {
 				in.kept = append(in.kept, name)
@@ -2195,7 +2178,7 @@ func installFrom(l *Library, p *Probe, paths, agents []string, shown bool, in *i
 			}
 			in.added = append(in.added, name)
 		}
-		sk := &Skill{Name: name, Source: &src, Agents: slices.Clone(agents), Calls: p.calls[c.Path]}
+		sk := &Skill{Name: name, Source: &src, Agents: slices.Clone(agents)}
 		if name != c.Name {
 			sk.Called = c.Name
 		}
