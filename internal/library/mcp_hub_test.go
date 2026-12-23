@@ -904,16 +904,15 @@ func TestHubTellsMagpieArtifactsWhereAnAgentAwayIs(t *testing.T) {
 // as Magpie Memory is: the router runs `magpie mcp artifacts` once, in
 // magpie's own folder, so its bridge names neither, and a page Pi
 // published through the router was kept with no agent and magpie's
-// folder, its comments sent to Claude Code (czr on Discord). So are its
-// read, data and check, whose out_dir and file_path are in the agent's
-// folder, never magpie's. Its other tools, which touch no folder, ask
-// nothing and are told nothing; an agent away is told its address.
+// folder, its comments sent to Claude Code (czr on Discord). Its other
+// tools, which keep no agent and read no folder, ask nothing and are
+// told nothing; an agent away is told its address with them.
 func TestHubTellsMagpieArtifactsPublishItsCaller(t *testing.T) {
 	h := hubSandbox(t)
 	setPiVersion(t, "1.8.0")
 	write(t, filepath.Join(h, ".pi/agent/mcp.json"), `{"mcpServers": {}}`)
 	list := filepath.Join(t.TempDir(), "tools.json")
-	write(t, list, `{"jsonrpc":"2.0","result":{"tools":[{"name":"publish_artifact"},{"name":"read_artifact"},{"name":"artifact_data"},{"name":"artifact_check"},{"name":"list_artifacts"},{"name":"delete_artifact"}]}}`)
+	write(t, list, `{"jsonrpc":"2.0","result":{"tools":[{"name":"publish_artifact"},{"name":"read_artifact"},{"name":"artifact_data"}]}}`)
 	art := fakeStdio(t, "ok", map[string]string{"MAGPIE_FAKE_MCP_TOOLS": list})
 	art.Name, art.Args, art.Agents = ArtifactsServerName, []string{"mcp", "artifacts"}, []string{"pi"}
 	ok(t)(SaveServer("", *art))
@@ -922,11 +921,11 @@ func TestHubTellsMagpieArtifactsPublishItsCaller(t *testing.T) {
 	ctx := context.Background()
 
 	tools := hub.Tools(ctx, "pi")
-	if len(tools) != 6 {
+	if len(tools) != 3 {
 		t.Fatalf("pi's tools %v", hubNames(tools))
 	}
 	for _, x := range tools {
-		if x.Roots != (x.Tool != "list_artifacts" && x.Tool != "delete_artifact") {
+		if x.Roots != (x.Tool == "publish_artifact") {
 			t.Errorf("%s/%s: roots asked %v", x.Server, x.Tool, x.Roots)
 		}
 	}
@@ -955,16 +954,7 @@ func TestHubTellsMagpieArtifactsPublishItsCaller(t *testing.T) {
 	if got := hubText(t, res); !strings.Contains(got, `meta={"magpie/base":"http://magpie:3425","magpie/client":"pi","magpie/roots":[]}`) {
 		t.Errorf("publish away called as %q", got)
 	}
-	for _, tool := range []string{"read_artifact", "artifact_data", "artifact_check"} {
-		res, err := hub.Call(caller, "pi", ArtifactsServerName, tool, json.RawMessage(`{}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := hubText(t, res); !strings.Contains(got, `"magpie/roots":["file:///work/proj"]`) {
-			t.Errorf("%s wasn't told the agent's folder: %q", tool, got)
-		}
-	}
-	for _, tool := range []string{"list_artifacts", "delete_artifact"} {
+	for _, tool := range []string{"read_artifact", "artifact_data"} {
 		res, err := hub.Call(caller, "pi", ArtifactsServerName, tool, json.RawMessage(`{}`))
 		if err != nil {
 			t.Fatal(err)

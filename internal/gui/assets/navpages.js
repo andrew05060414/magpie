@@ -21,6 +21,7 @@ function navPagesSave(k, list) {
   } catch { /* not kept */ }
   navHides();
   if (offView(view) !== view) show(offView(view));
+  else if (!sideNav()) slide($("#nav"), "nav");
   navSubsAt = "";
   navSubs();
   window.renderNavPages();

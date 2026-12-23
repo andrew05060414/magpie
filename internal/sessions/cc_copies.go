@@ -422,13 +422,9 @@ func ccCopyStates(files []file, copies map[string]string) map[string]*state {
 		}
 		return nil
 	}
-	keepers := make(map[string]bool, len(copies))
-	for _, keeper := range copies {
-		keepers[keeper] = true
-	}
-	mains := make(map[string]file, len(keepers))
+	mains := map[string]file{}
 	for _, f := range files {
-		if f.main && keepers[f.key] {
+		if f.main {
 			mains[f.key] = f
 		}
 	}

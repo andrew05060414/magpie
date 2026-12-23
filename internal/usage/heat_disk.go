@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -123,21 +122,19 @@ func heatSettledKey(d heatDiskRef, cut, since time.Time, f Filter, identities ma
 	for k, set := range settled {
 		// by path: the sets are in mtime order, so a file touched moved,
 		// and a pairing breaks its ties by path (timedRef.newer)
-		set = slices.Clone(set)
-		slices.SortStableFunc(set, func(a, b *rowChunk) int {
+		set = slices.SortedStableFunc(slices.Values(set), func(a, b *rowChunk) int {
 			return strings.Compare(a.Source.Path, b.Source.Path)
 		})
 		for _, c := range set {
 			// a chunk without a serial (a probe's, made again for each
 			// query) is named by its rows below, as pairSerials allows
-			b = appendChunkName(b[:0], k, c)
+			b = fmt.Appendf(b[:0], "\x01%d\x00%s\x00%d\x00%d\x00%s\x00", k, c.Computer, c.Count, c.Latest.UnixNano(), c.Source.Path)
+			h.Write(b)
 			if c.Source.Path != "" {
 				sum := sourceDigest(c, &rows)
-				b = append(b, sum[:]...)
-				h.Write(b)
+				h.Write(sum[:])
 				continue
 			}
-			h.Write(b)
 			if c.raw != nil {
 				// a gateway block by its rows as logged: meta names what
 				// prices them, and one not priced has no rows of its own
@@ -149,19 +146,6 @@ func heatSettledKey(d heatDiskRef, cut, since time.Time, f Filter, identities ma
 	}
 	sourceDigestsSave()
 	return fmt.Sprintf("%x", h.Sum(nil)), true
-}
-
-// appendChunkName appends what a settled key names c by, in the set k:
-// "\x01%d\x00%s\x00%d\x00%d\x00%s\x00" of k, its computer, rows, latest
-// time and path. The key is kept on disk, so not a byte of it changes.
-// fmt boxed each field, for each of ~17k chunks and each key made (#2278).
-func appendChunkName(b []byte, k int, c *rowChunk) []byte {
-	b = strconv.AppendInt(append(b, 1), int64(k), 10)
-	b = append(append(b, 0), c.Computer...)
-	b = strconv.AppendInt(append(b, 0), int64(c.Count), 10)
-	b = strconv.AppendInt(append(b, 0), c.Latest.UnixNano(), 10)
-	b = append(append(b, 0), c.Source.Path...)
-	return append(b, 0)
 }
 
 // sourceDigests are session files' chunks' digests (sourceDigest) by

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -809,9 +808,6 @@ type SkillView struct {
 	// Back are the agents it was brought in from: Remove gives it back
 	// to them as they had it (Skill.Home)
 	Back []string `json:"back,omitempty"`
-	// Calls are skills of its repository it calls that the library
-	// doesn't have, or doesn't give the agents it goes to (skill_calls.go)
-	Calls []CallView `json:"calls,omitempty"`
 }
 
 // View is the Library page.
@@ -1265,10 +1261,8 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 			// says it came from (#4645)
 			sv.Origin = o.String()
 		}
-		if b, err := os.ReadFile(filepath.Join(skillDir(s.Name), "SKILL.md")); err == nil {
-			m := parseMeta(b)
+		if m, ok := readMeta(skillDir(s.Name)); ok {
 			sv.Description, sv.Manual, sv.FrontmatterError = m.Description, m.Manual, m.FrontmatterError
-			sv.Calls = l.callViews(s, b)
 		} else {
 			sv.Missing = true
 		}

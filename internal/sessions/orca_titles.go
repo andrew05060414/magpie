@@ -94,7 +94,7 @@ func OrcaTitleDBPath() string {
 	if data == "" {
 		return ""
 	}
-	return appdir.Join(data, "agent-session-domain.db")
+	return filepath.Join(data, "agent-session-domain.db")
 }
 
 // orcaAppData is Electron's appData folder on goos, which Orca's userData
@@ -107,12 +107,12 @@ func orcaAppData(goos, home string) string {
 		}
 		return filepath.Join(home, "AppData", "Roaming")
 	case "darwin":
-		return appdir.Join(appdir.Join(home, "Library"), "Application Support")
+		return filepath.Join(home, "Library", "Application Support")
 	default:
 		if d := appdir.Getenv("XDG_CONFIG_HOME"); d != "" {
 			return d
 		}
-		return appdir.Join(home, ".config")
+		return filepath.Join(home, ".config")
 	}
 }
 
@@ -120,14 +120,13 @@ func orcaAppData(goos, home string) string {
 // names: its store is read for no other.
 func orcaMask() uint8 {
 	var mask uint8
-	r := currentReads()
-	if r.Reads("claude") {
+	if Reads("claude") {
 		mask |= orcaClaude
 	}
-	if r.Reads("codex") {
+	if Reads("codex") {
 		mask |= orcaCodex
 	}
-	if r.Reads("agy") {
+	if Reads("agy") {
 		mask |= orcaAgy
 	}
 	return mask
@@ -185,47 +184,18 @@ func orcaTitlesAt(path string, keys []string, mask uint8) map[string]orcaName {
 // at most once in orcaTitlesHeld, and again only when it or its log
 // changed.
 func orcaTitle(agent, id string) orcaName {
-	return orcaTitleOf()(agent, id)
-}
-
-// orcaTitleOf is orcaTitle for a pass that assembles every session
-// (codexTitleOf): the agents magpie may read and the store are looked at on
-// the first ask only, and every session is named from the names as they were
-// then. Asked of each session, the agents alone were three reads of
-// settings.json for it: with 18k sessions, 54k stats and most of the CPU
-// each refresh of the Usage page took.
-func orcaTitleOf() func(agent, id string) orcaName {
-	var asked bool
-	var mask uint8
-	var names map[string]map[string]orcaName
-	return func(agent, id string) orcaName {
-		bit := orcaAgentBit(agent)
-		if bit == 0 || id == "" {
-			return orcaName{}
-		}
-		if !asked {
-			asked, mask = true, orcaMask()
-			names = orcaNamesOf(mask)
-		}
-		if mask&bit == 0 {
-			return orcaName{}
-		}
-		return names[agent][id]
+	bit := orcaAgentBit(agent)
+	if bit == 0 || id == "" {
+		return orcaName{}
 	}
-}
-
-// orcaNamesOf are Orca's names of mask's agents, by agent and native id.
-// The map is shared, and never written: names read again are another map
-// (setOrcaNames).
-func orcaNamesOf(mask uint8) map[string]map[string]orcaName {
-	path := OrcaTitleDBPath()
-	if mask == 0 || path == "" {
-		return nil
+	mask, path := orcaMask(), OrcaTitleDBPath()
+	if mask&bit == 0 || path == "" {
+		return orcaName{}
 	}
 	orcaTitles.Lock()
 	defer orcaTitles.Unlock()
 	ensureOrcaTitles(path, mask)
-	return orcaTitles.names
+	return orcaTitles.names[agent][id]
 }
 
 // orcaNamesGen is the generation of Orca's names as they are now: a kept

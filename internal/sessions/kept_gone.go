@@ -50,23 +50,24 @@ func forgetGoneSeen() {
 }
 
 // keepGone keeps the calls of the cached sessions not listed (on) whose
-// files are surely gone: each orphan shard in root (unlistedShards) and
-// each packed session. It gives the orphan shards and the packs
+// files are surely gone: each orphan shard in root (shards are the listed
+// ones') and each packed session. It gives the orphan shards and the packs
 // whose calls couldn't be kept, by name, for the sweep to leave until the
 // next: a pack swept with them took the only copy (#9585, ManTouMT).
-func keepGone(root string, on map[string]struct{}, orphans []string) (hold map[string]bool) {
+func keepGone(root string, on map[string]struct{}, shards map[string]bool) (hold map[string]bool) {
 	type gone struct{ path, agent, shard, pack string }
 	var all []gone
-	for _, name := range orphans {
-		if !strings.HasSuffix(name, ".gob") {
+	entries, _ := os.ReadDir(root)
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".gob") || shards[e.Name()] {
 			continue
 		}
-		path, agent := shardHead(filepath.Join(root, name))
+		path, agent := shardHead(filepath.Join(root, e.Name()))
 		if _, listed := on[path]; path == "" || listed {
 			continue
 		}
 		if surelyGone(path, agent) {
-			all = append(all, gone{path: path, agent: agent, shard: name})
+			all = append(all, gone{path: path, agent: agent, shard: e.Name()})
 		}
 	}
 	callPacks.Lock()

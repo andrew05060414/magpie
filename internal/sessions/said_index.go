@@ -740,15 +740,14 @@ func saidSessions() []saidSession {
 	refresh(files, files)
 	groups := byKey(files, nil)
 	copies, branches := ccFamily(files)
-	titles, orca := codexTitleOf(), orcaTitleOf()
+	titles := codexTitleOf()
 	price := func(string) *catalog.Price { return nil }
-	reads := currentReads()
 	out := make([]saidSession, 0, len(groups))
 	for k, fs := range groups {
-		if copies[k] != "" || len(fs) == 0 || !HasTranscript(fs[0].agent) || !reads.Reads(fs[0].agent) {
+		if copies[k] != "" || len(fs) == 0 || !HasTranscript(fs[0].agent) || !Reads(fs[0].agent) {
 			continue
 		}
-		s, ok := assembleListed(fs, price, titles, orca)
+		s, ok := assembleListed(fs, price, titles)
 		if !ok || !readable(s) || s.Path == "" {
 			continue
 		}

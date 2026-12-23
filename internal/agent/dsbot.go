@@ -36,13 +36,6 @@ func dsbotFile(dir string) string {
 	return filepath.Join(dir, "profiles", dsbotProfile, "cordis.patch.yml")
 }
 
-var (
-	dsbotShellDir   = dshPathUnder("DS Bot")
-	dsbotLocations  = dshPathUnder("locations.json")
-	dsbotLegacyDir  = dshPathUnder("DeepSeek Bot")
-	dsbotDefaultDir = dshPathUnder(".ds-bot")
-)
-
 // dsbotHome is the app's data folder, the DSH_HOME its DSH runs on, and
 // whether it is known. chooseLocations (app/src/first-run.mjs) takes it
 // from DS_BOT_HOME, which runs the app on throwaway folders, else from
@@ -65,11 +58,11 @@ func dsbotHome() (string, bool) {
 		if err != nil {
 			return "", false
 		}
-		userData = dsbotShellDir(cfg)
+		userData = filepath.Join(cfg, "DS Bot")
 	}
-	b, err := os.ReadFile(dsbotLocations(userData))
+	b, err := os.ReadFile(filepath.Join(userData, "locations.json"))
 	if errors.Is(err, os.ErrNotExist) && cfg != "" {
-		if legacy := dsbotLegacyDir(cfg); isDir(legacy) {
+		if legacy := filepath.Join(cfg, "DeepSeek Bot"); isDir(legacy) {
 			b, err = os.ReadFile(filepath.Join(legacy, "locations.json"))
 		}
 	}
@@ -78,7 +71,7 @@ func dsbotHome() (string, bool) {
 		if err != nil {
 			return "", false
 		}
-		return dsbotDefaultDir(home), true
+		return filepath.Join(home, ".ds-bot"), true
 	}
 	if err != nil {
 		return "", false
