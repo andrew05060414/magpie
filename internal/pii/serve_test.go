@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -278,6 +279,28 @@ func TestDeathSaysExitAndLastWords(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "tensor API") || strings.Contains(err.Error(), "compiling pipeline") {
 		t.Fatalf("err = %v, want no ggml startup lines", err)
+	}
+}
+
+func TestDiedWaitsForStderr(t *testing.T) {
+	h := &helper{
+		cmd:        &exec.Cmd{},
+		stderr:     &tail{},
+		exited:     make(chan struct{}),
+		stderrDone: make(chan struct{}),
+	}
+	close(h.exited)
+	got := make(chan string, 1)
+	go func() { got <- h.died() }()
+	select {
+	case got := <-got:
+		t.Fatalf("died returned before stderr drained: %q", got)
+	case <-time.After(20 * time.Millisecond):
+	}
+	h.stderr.Write([]byte("ggml_metal: device lost\n"))
+	close(h.stderrDone)
+	if got := <-got; !strings.Contains(got, "ggml_metal: device lost") {
+		t.Fatalf("died = %q, want the final stderr line", got)
 	}
 }
 

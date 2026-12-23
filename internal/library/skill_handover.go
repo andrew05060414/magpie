@@ -190,9 +190,11 @@ func handOver(l *Library, found *[]FoundSkill, ts []*Target, name string) (left 
 // a failure the folder stays where it was and lib links to it as before.
 // left is what of from couldn't be taken away after its whole copy was
 // in (a file in it held open, on Windows).
+var skillRename = os.Rename
+
 func moveIn(from, lib string) (left string, err error) {
 	tmp := filepath.Join(filepath.Dir(lib), "."+filepath.Base(lib)+".magpie-in-"+time.Now().Format("20060102150405.000"))
-	renamed := os.Rename(from, tmp) == nil
+	renamed := skillRename(from, tmp) == nil
 	if !renamed {
 		if err := copyDir(from, tmp); err != nil {
 			os.RemoveAll(tmp)
@@ -207,7 +209,7 @@ func moveIn(from, lib string) (left string, err error) {
 	}
 	back := func() {
 		if renamed {
-			os.Rename(tmp, from)
+			skillRename(tmp, from)
 		} else {
 			os.RemoveAll(tmp)
 		}
@@ -221,9 +223,11 @@ func moveIn(from, lib string) (left string, err error) {
 		back()
 		return "", err
 	}
-	if err := os.Rename(tmp, lib); err != nil {
-		dirLink(old, lib)
+	if err := skillRename(tmp, lib); err != nil {
+		// Restore the target before recreating its link. A link to a folder
+		// that is still absent fails the read-through check.
 		back()
+		dirLink(old, lib)
 		return "", err
 	}
 	if renamed {
