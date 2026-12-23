@@ -803,7 +803,7 @@ var moduleRe = lazyre.New(`^(?:[a-z]+:)?@?[A-Za-z0-9_.~-]+(?:(?:/|::)[A-Za-z0-9_
 // "the token from 'a1b2…'" and "copy it from a1b2…" are judged as before,
 // as a from counts only on an import or export line or after } or *.
 func moduleAt(s string, a, b int) bool {
-	if !moduleRe.MatchString(s[a:b]) {
+	if !moduleRe.MatchString(s[a:b]) || !loadsBefore(s, a) {
 		return false
 	}
 	line := strings.LastIndexByte(s[:a], '\n') + 1
@@ -839,6 +839,24 @@ func moduleAt(s string, a, b int) bool {
 		return tail == "" || tail[0] == ',' || tail[0] == ';' || strings.HasPrefix(tail, "as ")
 	case "use", "extern crate":
 		return strings.HasPrefix(tail, "::") || tail == "" || tail[0] == ';' || tail[0] == '{'
+	}
+	return false
+}
+
+// loadsBefore says one of the words moduleAt looks for stands right before
+// a, past the quote and the ( there may be between. moduleAt says no
+// without one, and is told so before it looks for the line's two ends: a
+// text of one line is all of it that line (installedAt).
+func loadsBefore(s string, a int) bool {
+	q := strings.TrimRight(s[:a], " \t")
+	if q != "" && strings.IndexByte("'\"`", q[len(q)-1]) >= 0 {
+		q = strings.TrimRight(q[:len(q)-1], " \t")
+		q = strings.TrimRight(strings.TrimSuffix(q, "("), " \t")
+	}
+	for _, w := range []string{"from", "import", "require", "use", "extern crate"} {
+		if strings.HasSuffix(q, w) {
+			return true
+		}
 	}
 	return false
 }
@@ -919,9 +937,8 @@ func dependencyAt(s string, a, b int) bool {
 		}
 		rest = strings.TrimLeft(rest[1:], " \t")
 	} else {
-		line := strings.LastIndexByte(s[:a], '\n') + 1
-		if strings.Trim(s[line:a], " \t") != "" {
-			return false
+		if t := strings.TrimRight(s[:a], " \t"); t != "" && t[len(t)-1] != '\n' {
+			return false // not at its line's start
 		}
 		rest = strings.TrimLeft(s[b:], " \t")
 		if !strings.HasPrefix(rest, "=") || strings.HasPrefix(rest, "==") {
@@ -1004,28 +1021,48 @@ func missingModuleAt(s string, a, b int) bool {
 // installRe is a package manager's command that names packages after it.
 var installRe = lazyre.New(`(?:^|[\s;&|(` + "`" + `$])(?:npm|pnpm|yarn|bun|npx|pip|pip3|uv|poetry|pipx|cargo|gem|composer|deno|go)(?: +(?:pip|-[\w-]+))* +(?:add|install|i|remove|rm|uninstall|un|get|require|update|upgrade|up)(?: |$)`)
 
+// installWindow is how far before a name installedAt looks for the command
+// that installs it.
+const installWindow = 4 << 10
+
 // installedAt says s[a:b] is one of the packages a command on its line
 // installs or removes: pnpm add drizzle-orm postgres, npm i -D x,
 // pip install a-lib. A value after a flag for a credential (--token,
 // --auth) is that flag's, and judged as before.
+//
+// The command is looked for in the installWindow before the name, and only
+// from the last character there that ends one, not from the line's start.
+// A tool's output is often one line of megabytes (minified code, JSON), and
+// knownSpans asks at each place a known value is in it, so reading the
+// line from its start each time read the text once for every one of them:
+// the masking of a few megabytes took minutes, with mu held. A name
+// further than that from its command is judged as if there were none, and
+// masked.
 func installedAt(s string, a, b int) bool {
 	if b < len(s) && !isSpace(s[b]) && s[b] != ';' && s[b] != '&' && s[b] != '|' && s[b] != ')' {
 		return false
 	}
-	line := strings.LastIndexByte(s[:a], '\n') + 1
-	ms := installRe.FindAllStringIndex(s[line:a], -1)
-	if len(ms) == 0 {
-		return false
-	}
-	args := strings.Fields(s[line+ms[len(ms)-1][1] : a])
 	if a > 0 && !isSpace(s[a-1]) {
 		return false
 	}
-	for _, w := range args {
-		if strings.ContainsAny(w, ";&|<>`$") {
+	from := max(0, a-installWindow)
+	if i := strings.LastIndexAny(s[from:a], "\n;&|<>`$"); i >= 0 {
+		// kept: it may be what the command starts after
+		from += i
+	} else if from > 0 {
+		// cut inside a line: from a space on, so that a word's end is not
+		// read as a line's start
+		i := strings.IndexAny(s[from:a], " \t")
+		if i < 0 {
 			return false
 		}
+		from += i
 	}
+	ms := installRe.FindAllStringIndex(s[from:a], -1)
+	if len(ms) == 0 {
+		return false
+	}
+	args := strings.Fields(s[from+ms[len(ms)-1][1] : a])
 	if n := len(args); n > 0 && strings.HasPrefix(args[n-1], "-") && credFlag(args[n-1]) {
 		return false
 	}
