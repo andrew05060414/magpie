@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -523,6 +524,12 @@ func TestClaudeMagpieCodeTabRowIsOnThroughIt(t *testing.T) {
 // An app an older magpie made, which ran Desktop from Claude.app, is made
 // again as magpie starts serving; a current one is left alone.
 func TestClaudeMagpieRunsFromItsCopy(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// restartOnWindows stays on here, so findRestartable takes the
+		// Windows path and never asks for the Mac copy the test fakes; the
+		// Mac path never runs on Windows (restartOnMac is darwin's alone)
+		t.Skip("a Mac bundle's paths")
+	}
 	realApp := desktopClaudeApp
 	home, _, iso, on := isolatedSandbox(t)
 	*on = true
