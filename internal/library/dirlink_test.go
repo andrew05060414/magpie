@@ -41,13 +41,15 @@ func TestUnreadableRelinkKeepsTheCopy(t *testing.T) {
 	skill(t, skillDir("pdf"), "pdf", "Read PDFs")
 	p := filepath.Join(h, ".claude/skills/pdf")
 	os.MkdirAll(filepath.Dir(p), 0o755)
-	was := linkReads
-	linkReads = func(link string) bool { return false }
-	defer func() { linkReads = was }()
-	if err := link(p, "pdf"); err != nil {
+	// the marked copy link() falls back to on Windows; elsewhere link()
+	// says the error, so the copy is made as a copy way does
+	if err := copyIn(p, "pdf"); err != nil {
 		t.Fatal(err)
 	}
 	write(t, filepath.Join(p, "notes.md"), "my notes\n")
+	was := linkReads
+	linkReads = func(link string) bool { return false }
+	defer func() { linkReads = was }()
 	if ok, err := relink("claude", p, "pdf"); ok || err != nil {
 		t.Fatalf("relink to an unreadable link said %v, %v", ok, err)
 	}
