@@ -73,6 +73,9 @@ type helper struct {
 	stderr *tail
 	hello  hello
 	exited chan struct{}
+	// stderrDone closes after the stderr reader has drained the helper's
+	// final output. Process exit can be observed before that goroutine runs.
+	stderrDone chan struct{}
 	// slow says magpie ended it, given too long to answer
 	slow atomic.Pointer[string]
 }
@@ -359,7 +362,7 @@ func startHelper(cmd *exec.Cmd, wait time.Duration, onWhat string, stop <-chan s
 	}
 	cmd.Stdout = w
 	cmd.Stderr = errW
-	h := &helper{cmd: cmd, in: in, out: bufio.NewReaderSize(out, 64<<10), outf: out, errf: errR, stderr: &tail{}, exited: make(chan struct{})}
+	h := &helper{cmd: cmd, in: in, out: bufio.NewReaderSize(out, 64<<10), outf: out, errf: errR, stderr: &tail{}, exited: make(chan struct{}), stderrDone: make(chan struct{})}
 	tree, err := proc.StartTree(cmd)
 	// pf-serve has its own copy: once it exits, a read here sees EOF
 	w.Close()
@@ -374,6 +377,7 @@ func startHelper(cmd *exec.Cmd, wait time.Duration, onWhat string, stop <-chan s
 	go func() {
 		_, _ = io.Copy(h.stderr, errR)
 		errR.Close()
+		close(h.stderrDone)
 	}()
 	go func() {
 		_ = tree.Wait()
@@ -480,6 +484,12 @@ func (h *helper) died() string {
 	case <-h.exited:
 	case <-time.After(2 * time.Second):
 		exited = false
+	}
+	if exited {
+		select {
+		case <-h.stderrDone:
+		case <-time.After(2 * time.Second):
+		}
 	}
 	var why []string
 	if s := h.slow.Load(); s != nil {
