@@ -243,13 +243,15 @@ Declare {"server": {}} (optional {"entry": "_server.js"}). Everyone who has the 
   await srv.files.put("draft.txt", "hi"); await srv.files.list()
   await srv.lazy.load("count"); await srv.digest.hash(); const snap = srv.capture.snapshot(); await srv.capture.restore(snap); srv.follow.follow(peerId)
 An op refused for good (over a limit) leaves the queue, and srv.sync() fails with its code.`},
-	{"call", `call: full-duplex voice conversation session over Realtime WebSocket (OpenAI/Qwen/OpenRouter Realtime or Gemini Live with barge-in, server VAD & PCM16 streaming, automatically falling back to STT+LLM+TTS pipeline), with page tools, audio/screen/camera sharing, and live events.
+	{"call", `call: full-duplex voice conversation session over Realtime WebSocket (OpenAI/Qwen/OpenRouter Realtime or Gemini Live with barge-in, server VAD & PCM16 streaming, going on in typed turns, answered aloud, when there is no such model or its connection ends), with page tools, audio/screen/camera sharing, and live events.
 Declare {"call": {}} (optional {"voice": "buttery" | "airy" | "glassy" | "rounded", "canShare": true}).
   const call = await claude.use("call")
   await call.start({prompt: "You are a helpful tutor", voice: "buttery", tools: [...]})
-  call.onState(({state}) => ...); call.onUser(fn); call.onReply(fn); call.onReplyText(fn); call.onWord(fn); call.onEnd(fn)
+  call.onState(({state}) => ...); call.onUser(fn); call.onReply(fn); call.onReplyText(fn); call.onWord(fn); call.onError(({code, message}) => ...); call.onEnd(fn)
+  call.onSwitch(({mode, message}) => ...)  // "pipeline": the microphone isn't heard any more, and why; show a text field for call.type
   await call.type("Hello"); await call.interrupt(); await call.mute(true); await call.share("screen"); await call.end()
-magpie's viewer holds the microphone, asks the viewer once for each artifact and shows the call with Mute and Hang up; the page gets the words, never the sound. Until they allow it, or while they muted it, call.mute(false) answers true: the call goes on by call.type, so give the page a text field too.`},
+magpie's viewer holds the microphone, asks the viewer once for each artifact and shows the call with Mute and Hang up; the page gets the words, never the sound. Until they allow it, or while they muted it, call.mute(false) answers true: the call goes on by call.type, so give the page a text field too.
+A reply without its voice still comes as onReplyText; onError says why it wasn't spoken, or why the microphone didn't open, and the viewer sees it over the call's bar.`},
 	{"desktop", `desktop: native Magpie standalone desktop window & OS bridge with 3-tier permissions (Default / App / Full Computer Access).
 Declare {"desktop": {}} (optional {"title": "...", "width": 1000, "height": 700}).
   const d = await claude.use("desktop")
@@ -259,10 +261,11 @@ Declare {"desktop": {}} (optional {"title": "...", "width": 1000, "height": 700}
   await d.shell.openPath(p); await d.globalShortcut.register("CmdOrCtrl+Shift+K", fn)
   await d.Menu.setApplicationMenu([...]); await d.tray.set({title: "App"}); await d.app.dock.setBadge("3")
   d.childProcess.exec("echo hi"); d.pty.spawn("sh", []); await d.install.request()
-A relative path is in the page's own folder (512 MiB), at every tier. App adds the project's folder of {"files": {}}: all of it but .git to read, no hidden file to write; shell.openPath opens pictures, media, PDF and text. Full adds every path, childProcess and pty; commands end when the viewer takes Full back or closes the page.
+A relative path is in the page's own folder (512 MiB), at every tier. App adds the project's folder of {"files": {}}: all of it but .git to read, no hidden file to write; shell.openPath opens pictures, media, PDF and text. Full adds every path, childProcess and pty; commands end when the viewer takes Full back or closes the page. Shortcuts, the tray icon and the Dock badge and icon end with the page too: set them again when it opens.
 Below Full, the clipboard is written (writeText, and clear with App) only when the viewer clicks, so call it from the click, and read (App) as with paste: the viewer is asked once, then it too needs a click. One dialog (App) is open at a time: EBUSY for another.
 A global shortcut needs Cmd, Ctrl or Alt, or is F1 to F12; register gives false for any other key, and for one that is taken.
-A call the tier doesn't cover rejects with EPERM: ask with d.permissions.request("app" | "full"). install.request asks the viewer the first time; EPERM when they say no. While the viewer is asked something, the window looks plain (opaque, not on top) and setBounds, place, show, hide, print, dialogs and Menu.popup reject with EBUSY; what the page set comes back after. A window is at least 360 x 280. desktop is null for a viewer on another computer.`},
+A call the tier doesn't cover rejects with EPERM: ask with d.permissions.request("app" | "full"). install.request asks the viewer the first time; EPERM when they say no. While the viewer is asked something, the window looks plain (opaque, not on top) and setBounds, place, show, hide, print, dialogs and Menu.popup reject with EBUSY; what the page set comes back after. A window is at least 360 x 280.
+Menu.popup takes the one dialog's place and resolves when the menu has closed; a question closes it. A menu holds 256 items, 5 deep, a label 200 characters on one line, the badge 16. More than 6 menus or 10 notifications in a row reject with EBUSY: one more every 2 and 3 seconds. An icon (Dock, tray) is a PNG, JPEG, GIF or WebP of at most 1024 px a side. desktop is null for a viewer on another computer.`},
 	{"permissions", `permissions: built in, never declared.
   const p = await claude.use("permissions")
   await p.state("db")          // "granted" for what the page declared, else "unavailable"

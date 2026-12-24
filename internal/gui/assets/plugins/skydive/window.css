@@ -4,7 +4,7 @@
   color-scheme: light dark;
   --bg: #f2f2f5; --card: #fff; --hover: rgba(0, 0, 0, .06); --line: rgba(0, 0, 0, .07);
   --fg: #1c1c21; --muted: #68686f; --ctl: #63636b;
-  --accent: #4f46e5; --accent-fg: #fff; --green: #189a58; --red: #d64545; --amber: #b45309;
+  --accent: #4f46e5; --accent-fg: #fff; --green: #189a58; --red: #c13232; --amber: #b45309;
 }
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] {
@@ -44,6 +44,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   flex: 1; min-width: 0; height: 32px; padding: 6px 4px; resize: none; overflow: hidden; outline: 0;
   font-size: 14px; line-height: 20px; user-select: text; -webkit-user-select: text; cursor: text;
 }
+#text:placeholder-shown { text-overflow: ellipsis; white-space: nowrap; } /* a model's name can be long */
 #text::placeholder { color: var(--muted); opacity: 1; white-space: nowrap; }
 #mic .slash { display: none; }
 #mic.on { color: var(--accent); }

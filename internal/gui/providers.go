@@ -58,6 +58,7 @@ type modelJSON struct {
 	Own        bool    `json:"ownImages,omitempty"` // its vendor's answer, which a staged Restore default shows
 	On         bool    `json:"on"`                  // exposed to agents
 	Best       bool    `json:"best,omitempty"`      // the newest of its family in the list: what Best in family serves (provider.NewestInFamily)
+	Found      bool    `json:"found,omitempty"`     // listed for Bedrock after its preset's, so not served with none picked (provider.FoundOnBedrock)
 	Context    int     `json:"context,omitempty"`   // the window agents are told: the user's, else Listed
 	Whole      int     `json:"whole,omitempty"`     // the window prompt and reply share, when models.dev gives one larger than Context, its input limit (catalog.WholeOf; plugins#2380): what the context badge says
 	Output     int     `json:"output,omitempty"`    // the reply limit agents are told: provider.ReplyLimit within Context (provider.OutputWithin)
@@ -394,6 +395,9 @@ type providerJSON struct {
 	// AccountWindowAmounts: a window capped at a fixed amount of its own
 	// unit in place of a share (provider.AccountWindowAmounts)
 	AccountWindowAmounts map[string]map[string]float64 `json:"accountWindowAmounts,omitempty"`
+	// AccountWindowPaces: the windows kept to their pace, with or without
+	// a share or an amount (provider.AccountWindowPaces)
+	AccountWindowPaces map[string]map[string]bool `json:"accountWindowPaces,omitempty"`
 	// the names the user gave its accounts, by the account in lower
 	// case (provider.AccountNames, #1515), and the name of the key plan
 	// each account was found to stand in for (provider.SeatNameOf): the
@@ -506,11 +510,12 @@ type providerJSON struct {
 	// offers a test on one of them, an account off tested before it is
 	// turned on
 	TestPicks []provider.TestPick `json:"testPicks,omitempty"`
-	// ServedCheck is set when its accounts can be set beside each other
-	// for the model that answered them, two or more signed-in accounts
-	// that are on (servedCheckable; gateway.ServedStats, gateway.CheckServed): the account rows
-	// say which the backend moved, and a chip's right-click checks each
-	ServedCheck bool `json:"servedCheck,omitempty"`
+	// ServedCheck is how many of its signed-in accounts are on and can be
+	// asked which model answers them, one only for ChatGPT's
+	// (servedCheckable; gateway.ServedStats, gateway.CheckServed): the
+	// account rows say which the backend moved, and a chip's right-click
+	// checks each
+	ServedCheck int `json:"servedCheck,omitempty"`
 	// DecideTest is set when its decision models can each be sent a
 	// System One question (provider.AsksDecideModels): a mixed
 	// provider's Jev too, beside its conversation models
@@ -703,6 +708,9 @@ type providerJSON struct {
 	// the accounts and keys an agent may be set to, when there are two or
 	// more to choose from
 	AgentChoices []agentChoiceJSON `json:"agentChoices,omitempty"`
+	// the agents that alone may use it, every one when none (CyberCaius on
+	// Discord)
+	OnlyAgents []string `json:"onlyAgents,omitempty"`
 
 	// what it charges against the official price, 0 for that (#819)
 	PriceRate float64     `json:"priceRate,omitempty"`
@@ -817,6 +825,8 @@ type budgetJSON struct {
 	Reset   time.Time `json:"reset"`
 	Held    bool      `json:"held,omitempty"`
 	Unknown bool      `json:"unknown,omitempty"`
+	// UnreadFile is as provider.KeySpend's
+	UnreadFile *provider.UnreadFile `json:"unreadFile,omitempty"`
 }
 
 type moveJSON struct {
@@ -1546,7 +1556,7 @@ func providerInfoIn(p provider.Provider, ls provider.Listing, agents []agentUse,
 		ID: p.ID, Name: p.Name, Icon: p.Icon, IconFrom: p.IconFrom, Preset: p.Preset, Host: p.Host(),
 		Chat: p.Chat, Responses: p.Responses, Decisions: p.Decisions, TakesDecisions: p.TakesDecisions(), Anthropic: p.Anthropic, Gemini: p.Gemini, Decide: p.Decide, BaseAPI: p.BaseAPI, ModelTest: p.ModelTest(), TestsAs: p.TestClients(), TestPicks: p.TestPicks(), DecideTest: p.AsksDecideModels(), MarksKinds: p.MarksKinds(),
 		Catalog: p.Catalog, Website: p.Website, KeysURL: p.KeysURL,
-		Proxy: p.Proxy, AccountProxies: p.AccountProxies, AccountModels: p.AccountModels, AccountAdded: p.AccountAdded, AccountCaps: accountCaps, AccountWindowCaps: windowCaps, AccountWindowAmounts: p.AccountWindowAmounts, AccountNames: p.AccountNames, Headers: p.Headers, ExtraBody: p.ExtraBody, ReplyHeaders: p.ReplyHeaders, PassHeaders: p.PassHeaders, Searches: p.Searches, Cline: p.ClinePinnable(), PinUpstream: p.PinUpstream, Unredacted: p.Unredacted, ReplayReasoning: p.ReplayReasoning, CountFree: p.CountFree, Billing: p.Billing, BillingKind: p.BillingKind(), InsecureTLS: p.InsecureTLS, TakesInsecureTLS: p.TakesInsecureTLS(), HTTP1: p.HTTP1, TakesHTTP1: p.TakesHTTP1(), ClientCert: tilde(p.ClientCert), ClientKey: tilde(p.ClientKey), ServerCA: tilde(p.ServerCA), TakesClientCert: p.TakesClientCert(), ServerPin: p.ServerPin, TakesServerPin: p.TakesServerPin(), Resolve: p.Resolve, TakesResolve: p.TakesResolve(), Addresses: p.Addresses, TakesAddresses: p.TakesAddresses(), Socket: p.Socket, TakesSocket: p.TakesSocket(), SocketDefault: p.SocketByDefault(), SocketFallback: socketFallbackFor(p), LimitRestOff: p.LimitRestOff, RateRestOff: p.RateRestOff, TakesLimitRestOff: p.TakesLimitRestOff(), LimitRestCap: p.LimitRestCap, RetryInPlaceOff: p.RetryInPlaceOff, RetryCount: p.RetryCount, RetryCodes: p.RetryCodes, PassCodes: p.PassCodes, UpstreamProviders: p.UpstreamProviders, ImageFilesOff: p.ImageFilesOff, TakesImageFiles: p.TakesImageFiles(), NativeFetch: p.NativeFetch, TakesNativeFetch: p.TakesNativeFetch(), Flex: p.Flex, TakesFlex: p.TakesFlex(), TakesCheckin: provider.RelayCheckinTakes(p), NativeCompaction: p.NativeCompaction, CarriesCompaction: p.CarriesCompaction(), PassUserAgent: !p.MagpieUserAgent, OwnClient: p.OwnClient(), PassErrors: p.PassErrors, TakesPassErrors: p.TakesPassErrors(), StreamOff: p.StreamOff, StreamOnly: p.StreamOnly, AuthHeader: p.AuthHeader, BothAuth: p.BothAuth(), BalanceURL: p.BalanceURL, BalancePath: p.BalancePath, BalanceMethod: p.BalanceMethod, BalanceEvery: p.BalanceEvery, QuotaGroups: p.QuotaGroups, NoBalanceProbe: p.NoBalanceProbe, ModelsURL: p.ModelsURL, MediaURL: p.MediaURL, MediaAPI: p.MediaAPI, ListOff: p.ListsOff(), TakesListOff: p.Account == nil && !p.IsPlugin() && !p.DecideOnly(), TakesModelHeaders: p.Account == nil, PicksUpstream: p.PicksUpstream(), DecideAPIKind: p.DecideAPIKind(),
+		Proxy: p.Proxy, AccountProxies: p.AccountProxies, AccountModels: p.AccountModels, AccountAdded: p.AccountAdded, AccountCaps: accountCaps, AccountWindowCaps: windowCaps, AccountWindowAmounts: p.AccountWindowAmounts, AccountWindowPaces: p.AccountWindowPaces, AccountNames: p.AccountNames, Headers: p.Headers, ExtraBody: p.ExtraBody, ReplyHeaders: p.ReplyHeaders, PassHeaders: p.PassHeaders, Searches: p.Searches, Cline: p.ClinePinnable(), PinUpstream: p.PinUpstream, Unredacted: p.Unredacted, ReplayReasoning: p.ReplayReasoning, CountFree: p.CountFree, Billing: p.Billing, BillingKind: p.BillingKind(), InsecureTLS: p.InsecureTLS, TakesInsecureTLS: p.TakesInsecureTLS(), HTTP1: p.HTTP1, TakesHTTP1: p.TakesHTTP1(), ClientCert: tilde(p.ClientCert), ClientKey: tilde(p.ClientKey), ServerCA: tilde(p.ServerCA), TakesClientCert: p.TakesClientCert(), ServerPin: p.ServerPin, TakesServerPin: p.TakesServerPin(), Resolve: p.Resolve, TakesResolve: p.TakesResolve(), Addresses: p.Addresses, TakesAddresses: p.TakesAddresses(), Socket: p.Socket, TakesSocket: p.TakesSocket(), SocketDefault: p.SocketByDefault(), SocketFallback: socketFallbackFor(p), LimitRestOff: p.LimitRestOff, RateRestOff: p.RateRestOff, TakesLimitRestOff: p.TakesLimitRestOff(), LimitRestCap: p.LimitRestCap, RetryInPlaceOff: p.RetryInPlaceOff, RetryCount: p.RetryCount, RetryCodes: p.RetryCodes, PassCodes: p.PassCodes, UpstreamProviders: p.UpstreamProviders, ImageFilesOff: p.ImageFilesOff, TakesImageFiles: p.TakesImageFiles(), NativeFetch: p.NativeFetch, TakesNativeFetch: p.TakesNativeFetch(), Flex: p.Flex, TakesFlex: p.TakesFlex(), TakesCheckin: provider.RelayCheckinTakes(p), NativeCompaction: p.NativeCompaction, CarriesCompaction: p.CarriesCompaction(), PassUserAgent: !p.MagpieUserAgent, OwnClient: p.OwnClient(), PassErrors: p.PassErrors, TakesPassErrors: p.TakesPassErrors(), StreamOff: p.StreamOff, StreamOnly: p.StreamOnly, AuthHeader: p.AuthHeader, BothAuth: p.BothAuth(), BalanceURL: p.BalanceURL, BalancePath: p.BalancePath, BalanceMethod: p.BalanceMethod, BalanceEvery: p.BalanceEvery, QuotaGroups: p.QuotaGroups, NoBalanceProbe: p.NoBalanceProbe, ModelsURL: p.ModelsURL, MediaURL: p.MediaURL, MediaAPI: p.MediaAPI, ListOff: p.ListsOff(), TakesListOff: p.Account == nil && !p.IsPlugin() && !p.DecideOnly(), TakesModelHeaders: p.Account == nil, PicksUpstream: p.PicksUpstream(), DecideAPIKind: p.DecideAPIKind(),
 		Ready: p.Ready(), Chosen: p.PicksOf(avail), Agents: make([]providerAgent, 0, len(agents)),
 		Fallback: p.Fallback, Routing: p.Routing, Sink: p.Sink, UseFirst: p.UseFirst, NoStandIn: p.NoStandIn, Affinity: p.Affinity, KeepLogin: p.KeepLogin, KeepLoginAs: p.KeepLoginAs, SwitchOnly: p.SwitchOnly, Isolated: p.Isolated, RestartApp: p.RestartApp, AutoSwitch: p.AutoSwitchOn(), PiAutoSwitch: p.PiAutoSwitch, PiPool: p.PiPool, CodexContinue: p.CodexContinue, Self: p.SelfAnswered(), KeepSelf: p.KeepSelf, ThisDevice: p.OnThisDevice(), CapStop: p.CapStop, CapCareful: p.CapCareful, Unlisted: p.Unlisted, NoModels: p.ServesNone(), BestInFamily: p.BestInFamily && !p.Picking() && !p.NoModels, FreeOnly: p.FreeOnly && !p.Picking() && !p.NoModels, Off: p.Off, OffUntil: p.OffUntilAt(), Contexts: p.Contexts,
 		MaxConcurrency: p.MaxConcurrency, PluginConcurrency: p.PluginConcurrency(), MaxAccounts: p.MaxAccounts, PluginAccounts: p.PluginAtOnce(), PriceRate: p.PriceRate, KeyPriceRates: p.KeyPriceRates, TopUpRate: p.TopUpRate, RateReadHours: p.RateReadHours, KeyGroupRates: keyGroupRatesOf(p), KeyRateFactors: p.KeyRateFactors, EndpointPriceRates: p.EndpointPriceRates, RateEndpoints: rateEndpointsOf(p), AgentAccounts: p.AgentAccounts,
@@ -1558,7 +1568,7 @@ func providerInfoIn(p provider.Provider, ls provider.Listing, agents []agentUse,
 		out.Match = p.Match
 		out.Matched = p.MatchedOf(avail, out.Chosen)
 	}
-	out.ServedCheck = servedCheckable(p.Account != nil, out.TestPicks)
+	out.ServedCheck = servedCheckable(p, out.TestPicks)
 	if p.Account != nil && p.Account.Agent == p.ID {
 		out.SignInMoves = provider.SignInMovesOf(p.ID)
 	}
@@ -1568,7 +1578,7 @@ func providerInfoIn(p provider.Provider, ls provider.Listing, agents []agentUse,
 	if p.AutoSwitch && p.ID == "agy-cli" {
 		out.AgyWait = provider.AgyWaiting()
 	}
-	out.AgentChoices = agentChoicesOf(p)
+	out.AgentChoices, out.OnlyAgents = agentChoicesOf(p), p.OnlyAgents
 	if p.Account != nil {
 		for _, r := range p.AccountRefs() {
 			if s := provider.SeatNameOf(p.ID, r); s != "" {
@@ -1701,8 +1711,8 @@ func providerInfoIn(p provider.Provider, ls provider.Listing, agents []agentUse,
 			continue
 		}
 		start, reset := sc.Window(time.Now())
-		ks := &provider.KeySpend{SpendCap: sc, Spent: usage.KeySpent(k.ID, start)}
-		ks.Held = ks.Spent >= sc.USD
+		spent, err := usage.KeySpent(k.ID, start, reset)
+		ks := &provider.KeySpend{SpendCap: sc, Spent: spent, Held: err != nil || spent >= sc.USD, Unknown: err != nil, UnreadFile: usage.UnreadFileOf(err)}
 		if !reset.IsZero() {
 			ks.Reset = &reset
 		}
@@ -1712,11 +1722,11 @@ func providerInfoIn(p provider.Provider, ls provider.Listing, agents []agentUse,
 	// provider at them by the same count, gateway.budgetHeld)
 	for _, b := range p.BudgetsOn() {
 		start, reset := b.Window(time.Now())
-		use, ok := usage.ProviderUsed(p.ID, start)
-		j := budgetJSON{SpendCap: b, Spent: use.USD, Reset: reset, Held: !ok || use.USD >= b.USD, Unknown: !ok}
+		use, err := usage.ProviderUsed(p.ID, start, reset)
+		j := budgetJSON{SpendCap: b, Spent: use.USD, Reset: reset, Held: err != nil || use.USD >= b.USD, Unknown: err != nil, UnreadFile: usage.UnreadFileOf(err)}
 		if b.IsTokens() {
 			j.Spent, j.Used = 0, use.Tokens(b.CacheReads)
-			j.Held = !ok || j.Used >= b.Tokens
+			j.Held = err != nil || j.Used >= b.Tokens
 		}
 		out.Budgets = append(out.Budgets, j)
 	}
@@ -1734,7 +1744,10 @@ func providerInfoIn(p provider.Provider, ls provider.Listing, agents []agentUse,
 			if h := p.KeyCapHeld(ka, "", now, keyAllowance); h != nil {
 				// and the models it still serves at the cap: OpenCode
 				// Go's free ones, which no window counts (#7773)
-				out.KeyList[i].CapHeld = &provider.KeyCapState{Used: h.Used, Cap: h.Cap, Back: h.Back, Free: p.KeyCapLeaves(ka, now, keyAllowance)}
+				out.KeyList[i].CapHeld = &provider.KeyCapState{Used: h.Used, Cap: h.Cap, Back: h.Back, Free: p.KeyCapLeaves(ka, now, keyAllowance), Pace: h.Pace}
+				if h.Pace {
+					out.KeyList[i].CapHeld.Window = h.Window
+				}
 			}
 		}
 	}
@@ -1825,6 +1838,7 @@ func providerInfoIn(p provider.Provider, ls provider.Listing, agents []agentUse,
 	// Discord, Windows)
 	set := held
 	noAPI := p.NoAPIListed()
+	found := p.FoundOnBedrock()
 	fast := provider.FastCheckOf(p)
 	// the provider's, not a model's: asked once, not for each model
 	offers := provider.FastOfferable(p)
@@ -1945,6 +1959,7 @@ func providerInfoIn(p provider.Provider, ls provider.Listing, agents []agentUse,
 			}
 		}
 		j.NoAPI = noAPI(m.ID, apis)
+		j.Found = found[ownID]
 		j.Same = sames[ref]
 		if ownID != m.ID {
 			j.Vendor = ownID
@@ -1994,9 +2009,11 @@ func providerInfoIn(p provider.Provider, ls provider.Listing, agents []agentUse,
 		if listed {
 			price := list
 			j.List, j.RemoteList = &price, p.RemotePriced(m.ID)
-		} else if pr, ok := provider.MakerPrice(m.ID); ok {
-			price := pr
-			j.List = &price
+		} else if _, said := provider.SaidBeforeDated(held, p.ID, m.ID); !said {
+			if pr, ok := provider.MakerPrice(m.ID); ok {
+				price := pr
+				j.List = &price
+			}
 		}
 		if j.List != nil {
 			// an off-peak price, doubled at peak hours: the editor says so
@@ -3149,6 +3166,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// Agent, for agentaccount: the agent Account is set for, ""
 			// for every one (nb5p on Discord)
 			Agent string `json:"agent"`
+			// Agents, for onlyagents: the agents the provider is kept to,
+			// none for every one
+			Agents []string `json:"agents"`
 			// AllKeys, for key: every key the provider holds, one a line,
 			// for Copy all keys (provider.AllKeys)
 			AllKeys bool `json:"allKeys"`
@@ -3166,6 +3186,10 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// window's own unit the account is used to at most, 0 to lift it
 			// (provider.AccountWindowAmounts)
 			Amount *float64 `json:"amount"`
+			// Pace, for windowcap in place of Cap: whether the window is
+			// kept to its pace; its share or amount stays
+			// (provider.AccountWindowPaces)
+			Pace *bool `json:"pace"`
 			// Weight, for accountweight: the account's share under By
 			// weight routing, provider.MinWeight to provider.MaxKeyWeight
 			// (0 or 1: none)
@@ -3906,11 +3930,13 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				// their weights, with accountweight
 				if old != nil {
 					in.AccountCaps, in.AccountWindowCaps, in.AccountWindowAmounts = old.AccountCaps, old.AccountWindowCaps, old.AccountWindowAmounts
+					in.AccountWindowPaces = old.AccountWindowPaces
 					in.AccountCapsPermille, in.AccountWindowCapsPermille = old.AccountCapsPermille, old.AccountWindowCapsPermille
 					in.AccountConcurrency = old.AccountConcurrency
 					in.AccountWeights, in.AccountWeightTenths = old.AccountWeights, old.AccountWeightTenths
 					in.AccountNames = old.AccountNames     // with accountname
 					in.AgentAccounts = old.AgentAccounts   // with agentaccount
+					in.OnlyAgents = old.OnlyAgents         // with onlyagents
 					in.KeySpendCaps = old.KeySpendCaps     // with keyspendcap
 					in.Budgets = old.Budgets               // with budget
 					in.KeyOwnBalances = old.KeyOwnBalances // with keyownbalance
@@ -4315,6 +4341,12 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				fail(rw, err)
 				return
 			}
+		case "onlyagents":
+			// the agents that alone may use it, none for every one
+			if err := provider.SetOnlyAgents(in.ID, req.Agents); err != nil {
+				fail(rw, err)
+				return
+			}
 		case "keylisted":
 			// the models the key Account's own fetched list has, for the
 			// key picker's Select all available; nothing saved
@@ -4339,6 +4371,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			if req.Amount != nil {
 				// a fixed amount of the window's unit, 0 to lift it
 				set = func() error { return provider.SetWindowAmount(in.ID, req.Account, req.Windows, *req.Amount) }
+			}
+			if req.Pace != nil {
+				set = func() error { return provider.SetWindowPaces(in.ID, req.Account, req.Windows, *req.Pace) }
 			}
 			if err := set(); err != nil {
 				fail(rw, err)

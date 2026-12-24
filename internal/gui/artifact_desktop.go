@@ -3,6 +3,7 @@
 package gui
 
 import (
+	"context"
 	"maps"
 	"strings"
 	"sync"
@@ -400,7 +401,7 @@ func (a *wailsArtifactWindow) SetApplicationMenuWithSink(handleID string, items 
 }
 
 func (a *wailsArtifactWindow) PopupMenu(items []map[string]any) {
-	_ = nativePopupMenu("", items, nil)
+	_ = nativePopupMenu(context.Background(), "", items, nil)
 }
 
 func (a *wailsArtifactWindow) SetDockBadge(badge string) {
@@ -411,11 +412,12 @@ func (a *wailsArtifactWindow) SetTray(opts map[string]any) {
 	if a.app == nil {
 		return
 	}
-	a.mu.Lock()
-	old := a.tray
-	a.tray = nil
-	a.mu.Unlock()
 	application.InvokeAsync(func() {
+		// taken here: of two calls at once, the second must find the first's
+		a.mu.Lock()
+		old := a.tray
+		a.tray = nil
+		a.mu.Unlock()
 		if old != nil {
 			old.Destroy()
 		}
@@ -560,12 +562,13 @@ func (d *wailsDesktopHost) SetTray(artID, handleID string, opts map[string]any, 
 	if d.app == nil {
 		return nil
 	}
-	d.mu.Lock()
-	old := d.trays[artID]
-	delete(d.trays, artID)
-	d.mu.Unlock()
-
 	application.InvokeSync(func() {
+		// taken here: of two calls at once, the second must find the first's,
+		// or its icon stays with nothing left to remove it
+		d.mu.Lock()
+		old := d.trays[artID]
+		delete(d.trays, artID)
+		d.mu.Unlock()
 		if old != nil {
 			old.Destroy()
 		}
@@ -589,8 +592,8 @@ func (d *wailsDesktopHost) RemoveTray(artID string) {
 	}
 }
 
-func (d *wailsDesktopHost) PopupMenu(_ string, handleID string, items []map[string]any, emit gateway.DesktopEventSink) error {
-	return nativePopupMenu(handleID, items, emit)
+func (d *wailsDesktopHost) PopupMenu(ctx context.Context, _, handleID string, items []map[string]any, emit gateway.DesktopEventSink) error {
+	return nativePopupMenu(ctx, handleID, items, emit)
 }
 
 func (h *host) installArtifactDesktopHost() {

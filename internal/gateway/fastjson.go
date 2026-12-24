@@ -149,6 +149,9 @@ var heldBodies struct {
 	// unq: a held body's long escaped strings as factStringView decoded
 	// them, by the body's first byte, then by where each string starts
 	unq map[*byte]map[*byte]heldString
+	// seen: what the searches of a held body found, by its first byte;
+	// every held body has one
+	seen map[*byte]*bodySeen
 }
 
 // heldString is a string value of a held body, decoded: n is its length
@@ -164,6 +167,7 @@ type heldLong struct {
 	n       int
 	valid   bool
 	members []memberSpan
+	seen    *bodySeen // for holdBodyScoped's pre: what is known of it already
 }
 
 // heldBodiesMost bounds heldBodies: a body past it is decoded with copies, as
@@ -211,12 +215,20 @@ func holdBodyScoped(body []byte, pre *heldLong) func() {
 	}
 	next := append(slices.Clip(cur), body)
 	heldBodies.list.Store(&next)
+	seen := &bodySeen{}
 	if pre != nil && pre.n == len(body) {
 		if heldBodies.long == nil {
 			heldBodies.long = map[*byte]heldLong{}
 		}
-		heldBodies.long[key] = *pre
+		heldBodies.long[key] = heldLong{n: pre.n, valid: pre.valid, members: pre.members}
+		if pre.seen != nil {
+			seen = pre.seen
+		}
 	}
+	if heldBodies.seen == nil {
+		heldBodies.seen = map[*byte]*bodySeen{}
+	}
+	heldBodies.seen[key] = seen
 	heldBodies.Unlock()
 	var unchanged func()
 	if checkHeldBody != nil {
@@ -236,6 +248,7 @@ func holdBodyScoped(body []byte, pre *heldLong) func() {
 		delete(heldBodies.facts, key)
 		delete(heldBodies.long, key)
 		delete(heldBodies.unq, key)
+		delete(heldBodies.seen, key)
 		next := slices.Delete(slices.Clone(cur), i, i+1)
 		heldBodies.list.Store(&next)
 	}
@@ -587,31 +600,50 @@ func fillJSONIn(raw []byte, v reflect.Value, members []memberSpan, share jsonSha
 		if raw[0] != '[' {
 			return errSlowJSON
 		}
-		var stack [8][]byte
-		elems := stack[:0]
+		// a list longer than the stack's goes to one used before (elemList)
+		var few [8][]byte
+		var many *elemList
+		n := 0
 		eachElement(raw, func(el []byte) bool {
-			elems = append(elems, el)
+			if n < len(few) {
+				few[n] = el
+			} else {
+				if many == nil {
+					many = elemLists.Get().(*elemList)
+					many.els = append(many.els, few[:]...)
+				}
+				many.els = append(many.els, el)
+			}
+			n++
 			return true
 		})
-		if len(elems) == 0 {
+		if n == 0 {
 			v.Set(reflect.MakeSlice(t, 0, 0)) // [] is an empty slice, not nil
 			return nil
 		}
 		// grown where it is, the slice takes one allocation, its array:
 		// reflect.MakeSlice boxed its header in another. A failed fill
 		// leaves it part filled; the decode that called zeroes it all
-		// (decodeValid)
-		if !v.IsNil() {
+		// (decodeValid). An emptied one's room is used again (eachDecoded)
+		if v.Len() != 0 || v.Cap() < n {
 			v.SetZero()
+			v.Grow(n)
 		}
-		v.Grow(len(elems))
-		v.SetLen(len(elems))
+		v.SetLen(n)
+		elems := few[:min(n, len(few))]
+		if many != nil {
+			elems = many.els
+		}
+		var err error
 		for i, el := range elems {
-			if err := fillJSON(el, v.Index(i), share); err != nil {
-				return err
+			if err = fillJSON(el, v.Index(i), share); err != nil {
+				break
 			}
 		}
-		return nil
+		if many != nil {
+			many.done()
+		}
+		return err
 	case reflect.Map:
 		if t.Key() != stringType {
 			return errSlowJSON
@@ -770,9 +802,12 @@ func eachMemberAt(obj []byte, f func(k0, k1, v0, v1 int) bool) {
 	}
 }
 
-// eachElement calls f with each element of arr, a valid JSON array, until
-// f returns false.
+// eachElement calls f with each element of arr, valid JSON, until f
+// returns false; with nothing for a value that isn't an array.
 func eachElement(arr []byte, f func(el []byte) bool) {
+	if len(arr) == 0 || arr[0] != '[' {
+		return
+	}
 	i := skipJSONSpace(arr, 1)
 	if arr[i] == ']' {
 		return
@@ -800,11 +835,17 @@ func elementsOf(raw []byte) []json.RawMessage {
 	if len(raw) == 0 || raw[0] != '[' {
 		return nil
 	}
-	var out []json.RawMessage
-	eachElement(raw, func(el []byte) bool {
-		out = append(out, el)
-		return true
-	})
+	l := listElements(raw)
+	defer l.done()
+	if len(l.els) == 0 {
+		return nil
+	}
+	// at its length: grown an element at a time, the list was allocated
+	// two and a half times over
+	out := make([]json.RawMessage, len(l.els))
+	for i, el := range l.els {
+		out[i] = el
+	}
 	return out
 }
 
@@ -2438,6 +2479,13 @@ func marshalBody(out map[string]any, spent string) ([]byte, error) {
 				return nil, err
 			}
 			if k == spent {
+				at := list.Index(j)
+				if at.Kind() != reflect.Interface {
+					at = at.Addr()
+				}
+				if it, ok := at.Interface().(bodyItem); ok {
+					it.spend()
+				}
 				list.Index(j).SetZero()
 			}
 		}
@@ -2541,6 +2589,10 @@ func jsonSize(v any) (int, bool) {
 			n += m
 		}
 		return n, true
+	case bodyItem:
+		return v.size()
+	case *joinedText:
+		return v.size(), true
 	}
 	b, err := json.Marshal(v)
 	return len(b), err == nil
@@ -2635,6 +2687,10 @@ func appendJSONValue(dst []byte, v any) ([]byte, error) {
 			}
 		}
 		return append(dst, ']'), nil
+	case bodyItem:
+		return v.appendTo(dst)
+	case *joinedText:
+		return v.appendTo(dst), nil
 	}
 	return appendMarshalled(dst, v)
 }
@@ -2712,8 +2768,12 @@ func jsonStringSize(s string) int {
 // characters escaped: invalid UTF-8 as \ufffd, and U+2028 and U+2029
 // escaped.
 func appendJSONString(dst []byte, s string) []byte {
+	return append(appendJSONText(append(dst, '"'), s), '"')
+}
+
+// appendJSONText is appendJSONString without the quotes.
+func appendJSONText(dst []byte, s string) []byte {
 	const hex = "0123456789abcdef"
-	dst = append(dst, '"')
 	start := 0
 	for i := htmlPlainTo(s, 0); i < len(s); i = htmlPlainTo(s, i) {
 		c := s[i]
@@ -2756,6 +2816,5 @@ func appendJSONString(dst []byte, s string) []byte {
 		}
 		i += size
 	}
-	dst = append(dst, s[start:]...)
-	return append(dst, '"')
+	return append(dst, s[start:]...)
 }

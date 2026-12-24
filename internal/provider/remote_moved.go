@@ -50,6 +50,7 @@ import (
 
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/lazyre"
+	"github.com/yetone/magpie/internal/netguard"
 )
 
 // seekDial is how long each address is given to take the connection.
@@ -323,7 +324,7 @@ func proofAt(at string) string {
 // dialable dialled it (no proxy), and follows no redirect.
 var proveClient = func() *http.Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.Proxy = nil
+	t.Proxy, t.DialContext = nil, netguard.Dial(t.DialContext)
 	return &http.Client{Transport: t, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }()
 
@@ -388,6 +389,9 @@ func dialable(ctx context.Context, ats []string) []string {
 				return
 			}
 			defer func() { <-slots }()
+			if netguard.Held(at) != nil {
+				return
+			}
 			if c, err := d.DialContext(ctx, "tcp", at); err == nil {
 				c.Close()
 				ok[i] = true

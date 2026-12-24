@@ -1984,7 +1984,10 @@ func buildResponses(r *Request, model, host string, rejectTemp bool) []byte {
 	// gets it: OpenAI's and those in front of it read only their own
 	// sealed reasoning, and may refuse an item without it.
 	replay := replaysReasoning(model, host)
-	var input []any
+	// a second answer to one call is left out, as the Chat and Messages
+	// builds leave it (dropSecondAnswers)
+	ms := dropSecondAnswers(r.Messages)
+	slab, input := newRespSlab(ms)
 	// a deferred tool a result loaded goes in an additional_tools item
 	// after that result and the results beside it, once, where the
 	// upstream takes one (Request.LoadedInPlace, #2660)
@@ -2004,17 +2007,15 @@ func buildResponses(r *Request, model, host string, rejectTemp bool) []byte {
 			loaded = nil
 		}
 	}
-	// a second answer to one call is left out, as the Chat and Messages
-	// builds leave it (dropSecondAnswers)
-	for _, m := range dropSecondAnswers(r.Messages) {
-		var content []map[string]any
+	for i := range ms {
+		m := &ms[i]
 		flushMsg := func() {
-			if len(content) == 0 {
+			content := slab.parts.made()
+			if content == nil {
 				return
 			}
 			flushLoaded()
-			input = append(input, map[string]any{"type": "message", "role": m.Role, "content": content})
-			content = nil
+			input = append(input, slab.items.one(respItem{kind: respMessage, name: m.Role, parts: content}))
 		}
 		for _, p := range m.Parts {
 			switch p.Kind {
@@ -2026,17 +2027,17 @@ func buildResponses(r *Request, model, host string, rejectTemp bool) []byte {
 				if m.Role == "assistant" {
 					t = "output_text"
 				}
-				content = append(content, map[string]any{"type": t, "text": p.Text})
+				slab.parts.add(respPart{typ: t, text: p.Text})
 			case File:
 				if r.audioOn && isAudio(p) && p.Data != "" && m.Role == "user" {
 					// a sound, to a Codex account's model that hears
 					// one, in the shape Codex sends it (codex_audio.go)
-					content = append(content, map[string]any{"type": "input_audio", "audio_url": dataURL(p)})
+					slab.parts.add(respPart{media: map[string]any{"type": "input_audio", "audio_url": dataText(p)}})
 				} else if m.Role != "assistant" && p.MediaType == "application/pdf" && p.Data != "" {
 					// the file itself, in Responses' own tongue (#5452):
 					// file_data goes with a filename, and a PDF is the
 					// file every Responses model reads
-					content = append(content, map[string]any{"type": "input_file", "filename": "document.pdf", "file_data": "data:" + p.MediaType + ";base64," + p.Data})
+					slab.parts.add(respPart{media: map[string]any{"type": "input_file", "filename": "document.pdf", "file_data": dataText(p)}})
 				} else {
 					// a file only referenced (a Gemini fileUri, another
 					// host's file id) is told of: Responses' file_id is
@@ -2045,11 +2046,11 @@ func buildResponses(r *Request, model, host string, rejectTemp bool) []byte {
 					if m.Role == "assistant" {
 						t = "output_text"
 					}
-					content = append(content, map[string]any{"type": t, "text": attachmentText(p)})
+					slab.parts.add(respPart{typ: t, text: attachmentText(p)})
 				}
 			case Image:
 				if m.Role != "assistant" {
-					content = append(content, map[string]any{"type": "input_image", "detail": responsesDetail(p.Detail), "image_url": dataURL(p)})
+					slab.parts.add(respPart{media: map[string]any{"type": "input_image", "detail": responsesDetail(p.Detail), "image_url": dataText(p)}})
 				}
 			case Thinking:
 				if !replay && sealedReasoning(p) {
@@ -2071,26 +2072,26 @@ func buildResponses(r *Request, model, host string, rejectTemp bool) []byte {
 				if id == "" {
 					id = "call_" + newID()
 				}
-				input = append(input, map[string]any{"type": "function_call", "call_id": id, "name": p.Name, "arguments": argsString(p)})
+				// the arguments are read where the request holds them
+				input = append(input, slab.items.one(respItem{kind: respCall, name: p.Name, callID: id, text: bytesStr(argsOf(p))}))
 			case ToolResult:
 				flushMsg()
 				if p.Standalone != nil {
 					input = append(input, p.Standalone)
 					continue
 				}
-				var output any = p.Text
+				out := respItem{kind: respOutput, callID: p.CallID, text: p.Text}
 				if len(p.Images) > 0 {
 					// an output can be a list of text and images
-					var items []map[string]any
 					if strings.TrimSpace(p.Text) != "" {
-						items = append(items, map[string]any{"type": "input_text", "text": p.Text})
+						slab.parts.add(respPart{typ: "input_text", text: p.Text})
 					}
 					for _, im := range p.Images {
-						items = append(items, map[string]any{"type": "input_image", "detail": responsesDetail(im.Detail), "image_url": dataURL(im)})
+						slab.parts.add(respPart{media: map[string]any{"type": "input_image", "detail": responsesDetail(im.Detail), "image_url": dataText(im)}})
 					}
-					output = items
+					out.parts = slab.parts.made()
 				}
-				input = append(input, map[string]any{"type": "function_call_output", "call_id": p.CallID, "output": output})
+				input = append(input, slab.items.one(out))
 				for _, name := range p.Loads {
 					if t, ok := deferred[name]; ok && !placed[name] {
 						placed[name] = true
@@ -2112,6 +2113,8 @@ func buildResponses(r *Request, model, host string, rejectTemp bool) []byte {
 				Role string `json:"role"`
 			}
 			switch v := it.(type) {
+			case *respItem:
+				k.Type, k.Role = v.typ(), v.role()
 			case map[string]any:
 				k.Type, _ = v["type"].(string)
 				k.Role, _ = v["role"].(string)
@@ -2121,9 +2124,6 @@ func buildResponses(r *Request, model, host string, rejectTemp bool) []byte {
 			kinds[i] = stepKindOf(k.Type, k.Role)
 		}
 		input, _ = reasonFirst(input, kinds, any(noReasoningItem()))
-	}
-	if input == nil {
-		input = []any{}
 	}
 	out := map[string]any{"model": model, "input": input, "stream": r.Stream, "store": false}
 	if len(r.ClientMetadata) > 0 {
@@ -2240,7 +2240,11 @@ func buildResponses(r *Request, model, host string, rejectTemp bool) []byte {
 	if len(include) > 0 {
 		out["include"] = include
 	}
+	settled := toolsSettled(input) // before marshalBody lets the items go
 	b, _ := marshalBody(out, "input")
+	if settled {
+		return b
+	}
 	// an item a steer or a notice put inside a run of calls and results
 	// goes after the run, as a relayed request's does (joinToolRuns):
 	// a strict upstream reads the run as ended there and refuses the

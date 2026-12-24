@@ -532,6 +532,15 @@ var (
 	// via provider upstream" (#3039, Welkon's relay), or OmniRoute's "All
 	// credentials for the requested model are cooling down"
 	modelCooling = lazyre.New(`(?i)credentials for (?:the requested )?model .{0,200}?cooling down`)
+	// poolSpent is a relay whose key router has no account left for the
+	// model, its allowance first among the reasons: a 503 "auth_unavailable:
+	// key-router: no primary or access account of user "XXX" is available
+	// for model gpt-6.2-sol (quota exhausted, cooling down or disabled)"
+	// (CyberCaius on Discord). Read as an outage, Codex was told to ask
+	// again, and did, for an allowance used up. It is the quota refusal its
+	// 429 would be (carriedStatus), and the model's alone. A pool with no
+	// account that says nothing of a quota stays an outage.
+	poolSpent = lazyre.New(`(?i)\bno (?:[^\n(]{0,200} )?accounts?\b[^\n(]{0,200}? available for model [^\s"(]{1,120} \([^)\n]{0,80}?\bquota exhausted`)
 	// clineFreeLimit: Cline's refusal of a free model whose day's allowance
 	// is used up, 429 "Daily free limit reached on model deepseek/deepseek-
 	// v4-flash. Try again in 23h 59m", as its own clients read it (cline/
@@ -905,8 +914,12 @@ var pluginGloss = []byte("while the credits route takes the same sign-in, so the
 // object names for itself comes first (#4855: a plugin's in-stream frame
 // is the only place its runtime can say one); words streamStatus doesn't
 // know (its 502) keep the 200, and read as before; any other status is
-// the reply's own.
+// the reply's own, but for a relay's 5xx saying its accounts' allowance is
+// used up (poolSpent), which is a 429.
 func carriedStatus(status int, body []byte) int {
+	if status >= 500 && poolSpent.Match(wordsOf(body)) {
+		return http.StatusTooManyRequests
+	}
 	if status < 200 || status >= 400 {
 		return status
 	}
@@ -2393,6 +2406,11 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 		// as soon as the switch is off
 		return Rest{Why: why, Status: status, By: "off", Until: now}
 	}
+	if retentionRefused(status, body) {
+		// the account's data retention mode at Bedrock refused the model:
+		// nothing else is affected, and it answers once the mode is set
+		return Rest{Why: why, Status: status, By: "off", Until: now}
+	}
 	if s.offlineFailure(c, status, body) {
 		// this computer had no network: the provider is as good as it
 		// was, and is asked again once the network is back (offline.go)
@@ -3093,12 +3111,16 @@ func restFail(r Rest, status int, body []byte) string {
 }
 
 // modelCooledDown is a relay's refusal of one model whose pooled
-// credentials cooled down (modelCooling): out of quota, credit or rate,
+// credentials cooled down (modelCooling) or are spent (poolSpent): out of quota, credit or rate,
 // the limit is that model's on the relay, and the key's other models are
 // still asked (#3039). Its rest, its ladder and its sink are the model's,
 // as a remote magpie's are (remoteModelRest).
 func modelCooledDown(why string, body []byte) bool {
-	return (why == failQuota || why == failCredit || why == failRate) && modelCooling.Match(wordsOf(body))
+	if why != failQuota && why != failCredit && why != failRate {
+		return false
+	}
+	w := wordsOf(body)
+	return modelCooling.Match(w) || poolSpent.Match(w)
 }
 
 // modelLimited says a refusal for want of quota, credit or rate is the
@@ -4132,6 +4154,7 @@ type left struct {
 	// unreached: how many of soon's windows Smart passes over, as they
 	// can't be used up before they renew any more (Allowance.Unreached)
 	unreached int
+	lost      time.Time // when the first of what its windows have left is lost (Allowance.LostAt)
 	lapsing   float64   // points of used lost soon unspent (Allowance.Lapsing)
 	lapse     time.Time // when the soonest of what is left is lost (Allowance.Lapse)
 	pace      float64   // weekly pace: share of its week left per hour until it renews
@@ -4280,7 +4303,7 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 			pc, due := a.Pace(m, now)
 			amt, of, unit := a.Count(m, now)
 			rs := a.Restarts(now)
-			l := left{used: u, renews: r, fullest: a.Fullest(m, now), fullestName: a.FullestName(m, now), soon: a.Renewal(m, now), unreached: a.Unreached(m, now), lapse: a.Lapse(m, now), lapsing: a.Lapsing(m, now), pace: pc, due: due, amount: amt, of: of, unit: unit,
+			l := left{used: u, renews: r, fullest: a.Fullest(m, now), fullestName: a.FullestName(m, now), soon: a.Renewal(m, now), lost: a.LostAt(m, now), unreached: a.Unreached(m, now), lapse: a.Lapse(m, now), lapsing: a.Lapsing(m, now), pace: pc, due: due, amount: amt, of: of, unit: unit,
 				restarts: rs, dueRestart: !rs.IsZero() && due.Equal(rs), credits: spendsCredits(c.p, a)} // one not known counts as unused
 			l.dueExpiry = !l.dueRestart && !l.lapse.IsZero() && due.Equal(l.lapse)
 			l.dueLeft, l.dueShort = a.PaceShort(m, now)
@@ -4321,7 +4344,7 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 			pace = provider.FreshPace
 		}
 		seats[i] = routes.Seat{Key: c.rest, Account: c.p.Account != nil, Known: known, Learns: learns(c, wg.lefts),
-			Used: l.used, WeekLow: l.weekLow, Soon: l.soon, Unreached: l.unreached, Lapse: l.lapse, Lapsing: l.lapsing, Pace: pace, Weight: keyWeight(c), Resting: resting(c), Tokens: routed.used[c.restKey()].now(now), Credits: l.credits, First: l.first,
+			Used: l.used, WeekLow: l.weekLow, Soon: l.soon, Lost: l.lost, Unreached: l.unreached, Lapse: l.lapse, Lapsing: l.lapsing, Pace: pace, Weight: keyWeight(c), Resting: resting(c), Tokens: routed.used[c.restKey()].now(now), Credits: l.credits, First: l.first,
 			Trial: l.credits && c.p.Account != nil && strings.HasPrefix(c.p.Account.UsageAgent(), "plugin:"),
 			Left:  l.bal, LeftIn: l.balIn, Spent: spentRest(c), Lead: c.p.UseFirst}
 	}

@@ -424,7 +424,15 @@ Declaring:
   (`callTurn`, `callToolsOK`). The history sent is the newest
   `artifactSampleText` of text and two frames, cut at whole turns. A page
   keeps `artifactCallPageSess` calls; its oldest ends for one more, never
-  another page's.
+  another page's. A reply that can't be spoken still answers with its text,
+  and `speechError` (code and message) says why: no text-to-speech model, or
+  what the vendor or magpie answered (`callVoice`). An opening the model
+  didn't answer is `replyError`; sound that can't be transcribed fails the
+  turn with the reason. `callTrouble` in `shell.js` tells the page each time
+  (`onError`) and the viewer over the bar, once for each reason, and a sound
+  the browser won't play the same way. Of a voice OpenAI has ended the viewer
+  reads what to do about it, in their language (`callSaid`); the page is told
+  the whole reason.
 - Native desktop bridge (`desktop`): `POST /a/<ref>/_api/desktop` and
   `GET /a/<ref>/_api/desktop/events` (SSE, shell-token-only) implement the
   `claude.use("desktop")` surface (`fs`, `os`, `shell`, `window`,
@@ -448,10 +456,21 @@ Declaring:
   below Full, `trashItem` uses the system's trash and never deletes, and
   `appdata/` holds 512 MiB. `os.info` leaves out the names of the computer
   and the user, and a click-through window is refused, below `app`.
-  Commands (`artifacts_desktop_proc.go`) run in a `proc.Tree`, 64 at most,
-  and end when Full is taken back, when the artifact is deleted, or a minute
-  after its last tab closes. A global shortcut has Command, Control or
-  Option, or is a function key (`parseMacAccelerator`): with plain keys a page
+  Commands (`artifacts_desktop_proc.go`) run in a `proc.Tree`, 64 at most.
+  What a page has going on the computer (commands, global shortcuts, a tray
+  icon, the badge and the icon it gave the Dock) ends when the artifact is
+  deleted or a minute after its last tab closes, and commands and shortcuts
+  when the tier that gave them is taken back, by this magpie or another
+  (`watch` in `artifacts_desktop_kept.go`). There is one Dock: a page takes
+  off it only what it put there. What any page may have the system draw is
+  bounded and paced (`artifacts_desktop_bounds.go`): a menu's items, depth
+  and labels, the tray's texts, the badge, how often a menu opens or a
+  notification shows. `Menu.popup` has the one dialog's place, so a question
+  of the shell's closes it. On Windows the menu likely never opens (#11287).
+  An icon is decoded by magpie and handed to the system as a PNG
+  (`decodeDesktopIcon`), never as the page sent it. A global shortcut has
+  Command, Control or Option, or is a function key (`parseMacAccelerator`):
+  with plain keys a page
   would read what is typed in every app. In Magpie's Wails v3 desktop build
   (`internal/gui/artifact_desktop.go`), `install.request()` opens a real
   native standalone `WebviewWindow` controlled via `DesktopWindowController`,
@@ -606,8 +625,9 @@ Sample (`sample`), the page asking a model:
   says so), else the tier's by name (`sampleTierOf`: Haiku and the other
   small ones `quick`, Sonnet `default`, Opus and the other large ones
   `complex`), Claude's first, one with allowance left before one out of
-  it, else the first. With images, only one that takes them. None at all
-  is `sampling_disabled`.
+  it, else the first. With images, only one that takes them; never a voice
+  model (Realtime, Gemini Live), named or not, since a chat request can't
+  reach it. None at all is `sampling_disabled`.
 - The system line is `sampleFraming`, which names no product and no
   vendor (it goes upstream); `json` and tools each add a sentence.
 - Tools run on the page: a round that stops for `tool_use` hands back the
@@ -1824,12 +1844,15 @@ usemagpie.ai, so its visitors use it together
 - **Full-Duplex Realtime WebSocket Voice (`internal/gateway/artifacts_call_ws.go`,
   `internal/artifact/shell.js`, `internal/artifact/runtime.js`)**:
   - `GET /a/{ref}/_api/call/ws` (ShellToken-gated, classified under `keyModelRoutes`)
-    turns the shell's PCM16 24kHz audio (preferring `AudioWorkletNode` with
+    turns the shell's PCM16 audio (24 kHz, or the start answer's `micRate`: 16
+    kHz for DashScope; preferring `AudioWorkletNode` with
     `ScriptProcessorNode` fallback), continuous `call.share` screen/camera/canvas
     JPEG frame streaming (1 fps deduplicated), `holdTurn`/`endTurn` VAD toggling,
     text and barge-in into the events of OpenAI/Qwen/OpenRouter Realtime
     or Gemini Live `BidiGenerateContent`; a call with no such model is
-    `mode: "pipeline"`.
+    `mode: "pipeline"`. One OpenAI has ended is passed over from its last
+    day (`ModelEnded`), but never when the page named it.
+    `TestCallVoicePassesOverAnEndedModel`.
   - It dials no provider itself. `callUpstream` opens the session at this
     gateway's own `/v1/realtime`, in process, so a page's voice is
     [a Realtime session](gateway-routing.md#a-realtime-session) like any
@@ -1846,12 +1869,17 @@ usemagpie.ai, so its visitors use it together
     asks for the beta (`beta_api_shape_disabled`), so `currentAPI` says yes for
     its host, for a relay's GPT model, for Azure (which keeps `whisper-1`) and
     for OpenRouter, where only a model that takes a transcript or OpenAI's
-    voices is asked for them. DashScope documents the beta's flat shape and
-    keeps it, as any other vendor's model does. Events are read under both
-    names. A voice is sent once, and not after the model has spoken: OpenAI
-    refuses the whole update for it, so a `setVoice` then waits for the next
-    call. `TestCallVoiceOpenAICurrentAPI`, `TestCallVoiceSettingsOnceItSpoke`,
-    `TestCallVoiceOtherVendors`, `TestCallVoiceCurrentAPI`.
+    voices is asked for them. Any other vendor's model keeps the beta's flat
+    shape, DashScope's in a form of its own (`dashScope`, its Qwen models
+    through another magpie too): `pcm`, a tool inside `function`, no voice of
+    OpenAI's, and `qwen3-asr-flash-realtime` for Qwen-Omni, while Qwen-Audio
+    writes the words down unasked. That is by its documentation, not tried
+    with a key (#11296). Events are read under both names. A voice is sent
+    once, and not after the model has spoken: OpenAI refuses the whole update
+    for it, so a `setVoice` then waits for the next call.
+    `TestCallVoiceOpenAICurrentAPI`, `TestCallVoiceSettingsOnceItSpoke`,
+    `TestCallVoiceOtherVendors`, `TestCallVoiceCurrentAPI`,
+    `TestCallVoiceSessions`.
   - A page's turn (text, a tool's result, `commit`) counts in the 60 AI calls
     a minute an artifact may make (`artifactSamples`); frames and notes have
     limits of their own, and each message a size (`callBridge.refused`,
@@ -1862,6 +1890,38 @@ usemagpie.ai, so its visitors use it together
     `TestCallVoiceEnds`). A vendor's error reaches the page as a plain
     sentence and its code, since its own words can name the account
     (`TestCallVoiceErrorNamesNoAccount`).
+  - When the socket closes before the call ends (a refusal, the hour, a lost
+    connection), the call goes on in typed turns, `POST /call`, and the page
+    gets `switch` with `mode: "pipeline"`, and why (`code`, `message`). So it
+    does when the socket was never let in. `stopCallMic` lets the microphone
+    go, since nothing hears it then, one allowed too late included. What was
+    typed or noted over the socket and not answered yet (`callSess.asked`) is
+    asked there again, in order, with the last frame shared
+    (`artifact-call-dropped.test.cjs`):
+    - An answer that had begun counts as one: what was typed before it isn't
+      asked again.
+    - Each is asked again once. One that fails ends it, and the page's
+      `onError` says why.
+    - Nothing is asked again after the viewer hung up or stopped the answer,
+      nor what magpie wouldn't send (`not_granted`).
+    - It is an ordinary turn, with the viewer's token, the minute's count and
+      the provider's budget (`TestCallVoiceGoesOnInTurns`).
+
+    The spoken part of the call, and its history, aren't carried over.
+  - A viewer who isn't heard reads why over the bar, and the bar goes on
+    saying so (`callDeaf`): the voice that went or never came, or the
+    microphone (refused by the browser, missing, in use, unplugged), which the
+    page is told of in `onError` while the model's voice goes on. Unmute tries
+    the microphone again, and once it opens the bar is as before. The
+    viewer's own "Don't allow" is no fault, and says nothing. The vendor's own
+    errors go to the page alone, unless one was its last word or cost an
+    answer (`unanswered`).
+  - The server tells who ended it: `not_granted` only when Magpie held a
+    frame back (`realtimeSession.heldBack`), since a vendor closes with 1008
+    too; a vendor's own end, when it said no error first, points to Usage
+    (`TestCallVoiceSaysWhoEndedIt`). A `response.done` that failed comes with
+    no error event, so its code is sent as one (`callVendorError`,
+    `TestCallVoiceSaysAReplyFailed`).
 - **Runtime Edge APIs, `artifact_repl` & Real-Visit Telemetry
   (`internal/artifact/runtime.js`, `shell.js`, `comments_watch.go`,
   `internal/gateway/artifacts_{self,pagemcp_artifact,telemetry,repl_mcp,check_mcp}.go`)**:

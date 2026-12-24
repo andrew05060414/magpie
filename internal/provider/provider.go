@@ -782,6 +782,13 @@ type Provider struct {
 	// Discord), by account and window as AccountWindowCaps. A window has
 	// one or the other.
 	AccountWindowAmounts map[string]map[string]float64 `json:"accountWindowAmounts,omitempty"`
+	// AccountWindowPaces is, for a subscription, the usage windows an
+	// account is held in once it has used more of them than the share of
+	// their time gone by (chet030714 on X), by account and window as
+	// AccountWindowCaps: true, or not there. A window may have a share or
+	// an amount beside it (cap_pace.go). An older magpie doesn't know the
+	// field and drops it when it saves the provider.
+	AccountWindowPaces map[string]map[string]bool `json:"accountWindowPaces,omitempty"`
 	// CapStop, for a subscription whose accounts are capped, ends there
 	// (plugins#349): while every account is held at its cap, a request is
 	// answered 429, as the vendor would, rather than sent on to Fallback.
@@ -855,6 +862,10 @@ type Provider struct {
 	// relay key for Claude Code, another for Codex); an agent not in it
 	// uses every one (agent_accounts.go)
 	AgentAccounts map[string]string `json:"agentAccounts,omitempty"`
+	// OnlyAgents is the agents that may use the provider at all, by the
+	// ids AgentAccounts has (CyberCaius on Discord: only Claude Code on
+	// their own subscription); none for every agent (only_agents.go)
+	OnlyAgents []string `json:"onlyAgents,omitempty"`
 	// zeroRate marks a PriceRate of 0 that is a rate, a free group's, not
 	// the price as listed; set by atKeyRate alone
 	zeroRate bool
@@ -1424,6 +1435,7 @@ func (p Provider) clone() Provider {
 	p.KeyAccessKeys = maps.Clone(p.KeyAccessKeys)
 	p.QuotaGroups = cloneQuotaGroups(p.QuotaGroups)
 	p.AgentAccounts = maps.Clone(p.AgentAccounts)
+	p.OnlyAgents = slices.Clone(p.OnlyAgents)
 	if p.AccountWindowCaps != nil {
 		p.AccountWindowCaps = cloneNested(p.AccountWindowCaps)
 	}
@@ -1436,6 +1448,13 @@ func (p Provider) clone() Provider {
 			m[k] = maps.Clone(v)
 		}
 		p.AccountWindowAmounts = m
+	}
+	if p.AccountWindowPaces != nil {
+		m := make(map[string]map[string]bool, len(p.AccountWindowPaces))
+		for k, v := range p.AccountWindowPaces {
+			m[k] = maps.Clone(v)
+		}
+		p.AccountWindowPaces = m
 	}
 	p.AccountConcurrency = maps.Clone(p.AccountConcurrency)
 	p.AccountWeights, p.AccountWeightTenths = maps.Clone(p.AccountWeights), maps.Clone(p.AccountWeightTenths)
@@ -1638,12 +1657,14 @@ func accountSettings(a, pk Provider) Provider {
 	a.Proxy, a.AccountProxies, a.AccountModels, a.AccountModelsAll, a.AccountModelsSeen = pk.Proxy, pk.AccountProxies, pk.AccountModels, pk.AccountModelsAll, pk.AccountModelsSeen
 	a.AccountAdded = pk.AccountAdded
 	a.AccountCaps, a.AccountWindowCaps, a.AccountWindowAmounts = pk.AccountCaps, pk.AccountWindowCaps, pk.AccountWindowAmounts
+	a.AccountWindowPaces = pk.AccountWindowPaces
 	a.AccountCapsPermille, a.AccountWindowCapsPermille = pk.AccountCapsPermille, pk.AccountWindowCapsPermille
 	a.CapStop, a.CapCareful = pk.CapStop, pk.CapCareful
 	a.UseFirst = pk.UseFirst
 	a.NoStandIn = pk.NoStandIn
 	a.AccountNames = pk.AccountNames
 	a.AgentAccounts = pk.AgentAccounts // the account each agent uses
+	a.OnlyAgents = pk.OnlyAgents       // the agents that may use it at all
 	a.MaxConcurrency, a.PinUpstream = pk.MaxConcurrency, pk.PinUpstream
 	a.MaxAccounts = pk.MaxAccounts
 	a.AccountConcurrency, a.QueueLimit, a.QueueWait, a.NoQueue = pk.AccountConcurrency, pk.QueueLimit, pk.QueueWait, pk.NoQueue
@@ -2735,6 +2756,7 @@ func normalize(p Provider) Provider {
 	p.AccountCapsPermille = normalCapsPermille(p.AccountCapsPermille, p.AccountCaps)
 	p.AccountWindowCapsPermille = normalWindowCapsPermille(p.AccountWindowCapsPermille, p.AccountWindowCaps)
 	p.AccountWindowAmounts = normalWindowAmounts(p.AccountWindowAmounts)
+	p.AccountWindowPaces = normalWindowPaces(p.AccountWindowPaces)
 	p.AccountNames = normalAccountNames(p.AccountNames)
 	p.KeySpendCaps = normalKeySpendCaps(p.KeySpendCaps)
 	p.Budgets = normalBudgets(p.Budgets)
@@ -2743,6 +2765,7 @@ func normalize(p Provider) Provider {
 	p.KeyRateFactors = normalKeyRateFactors(p.KeyRateFactors)
 	p.EndpointPriceRates = normalEndpointPriceRates(p)
 	p.AgentAccounts = normalAgentAccounts(p.AgentAccounts)
+	p.OnlyAgents = normalOnlyAgents(p.OnlyAgents)
 	p.KeyBalanceAuth = normalKeyBalanceAuth(p.KeyBalanceAuth, p)
 	p.KeyAccessKeys = normalKeyAccessKeys(p.KeyAccessKeys, p)
 	p.QuotaGroups = normalQuotaGroups(p.QuotaGroups)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/yetone/magpie/internal/browserext"
 	"github.com/yetone/magpie/internal/claudecode"
+	"github.com/yetone/magpie/internal/claudetui"
 	"github.com/yetone/magpie/internal/lazyre"
 	"golang.org/x/text/unicode/norm"
 )
@@ -24,7 +25,8 @@ import (
 // that in one of two ways:
 //
 //   - in -p, by a rule in its settings (textOnlyRule), which leaves the
-//     words as the caller wrote them;
+//     words as the caller wrote them, but for the name of an agent and a
+//     text that begins with a slash;
 //   - in the interactive mode, whose images are pasted as files the rule
 //     would refuse, and with a Claude Code older than textRuleFrom or of
 //     unknown version, by its words (callerWords).
@@ -35,6 +37,13 @@ const textOnlyRule = "Read(//**)"
 
 // textRuleFrom is the oldest Claude Code textOnlyRule was measured on.
 const textRuleFrom = "2.1.312"
+
+// wordsOnlyFlag starts a run without the commands of Claude Code's own that
+// it can be started without: none is the caller's to give, nor magpie's in a
+// run of the bridge. It stands beside what is done to the words, not in
+// its place. Its requests are the same with it, in both modes, from
+// textRuleFrom on; an older one may not know it.
+const wordsOnlyFlag = "--disable-slash-commands"
 
 // claudeCodeVersion is claudecode.VersionOf, a var so that tests' stand-ins
 // aren't run to ask theirs.
@@ -71,15 +80,20 @@ func textOnlyArgs(args []string) []string {
 
 // callerWords writes a caller's message so that an agent takes it as text:
 // an @ that begins a word is followed by a space when the word is a path,
-// whether or not anything is there, and when it is a name the folder the
-// agent runs in has. Every other @ (a package's scope, a decorator, an
-// address) is as the caller wrote it. Where it can't be told, the space is
-// there. Who the caller is, and from where, makes no difference.
+// whether or not anything is there, when it is a name the folder the agent
+// runs in has, and when it names an agent of Claude Code's (asks). Every
+// other @ (a package's scope, a decorator, an address) is as the caller
+// wrote it. Where it can't be told, the space is there. In -p a text that
+// begins with a slash has a space before it, whatever follows; the
+// interactive mode's are marked where they are typed (claudetui). Who the
+// caller is, and from where, makes no difference.
 type callerWords struct {
 	dir   string // the folder the agent runs in
 	wsl   bool   // it runs in WSL, with Windows' paths and its own
-	known bool   // it is a Claude Code whose reading of a quoted word is known
+	known bool   // it is a Claude Code whose reading of a word is known
+	ruled bool   // it has textOnlyRule: only what that doesn't cover is written so
 	blind bool   // the folder can't be looked in: it may have every name
+	print bool   // it is -p, where a text that begins with a slash has a space before it
 
 	// of one message
 	places map[string]wordPlace
@@ -141,8 +155,33 @@ func (w *callerWords) text(s string) string {
 	return w.texts([]string{s})[0]
 }
 
+// slashFirst is whether s begins with a slash once what shows as nothing
+// before it is taken out.
+func slashFirst(s string) bool {
+	return strings.HasPrefix(strings.TrimLeftFunc(s, unshown), "/")
+}
+
+// queued is said as it is queued beside a tool's result. In -p Claude Code
+// keeps one that begins with a slash, blanks before it or none, until the
+// turn is over, and the model answers the result without it: it is marked as
+// the user's words, as the interactive mode's are.
+func (w *callerWords) queued(said string) string {
+	if w == nil || !w.print || !slashFirst(strings.TrimLeftFunc(said, blankWord)) {
+		return said
+	}
+	return "[user message]\n" + said
+}
+
 // texts are the texts of one message written so.
 func (w *callerWords) texts(texts []string) []string {
+	if w.print && slices.ContainsFunc(texts, slashFirst) {
+		texts = slices.Clone(texts) // the caller's are left as they are
+		for i, s := range texts {
+			if slashFirst(s) {
+				texts[i] = " " + s
+			}
+		}
+	}
 	if !slices.ContainsFunc(texts, func(s string) bool { return strings.Contains(s, "@") }) {
 		return texts
 	}
@@ -210,6 +249,7 @@ func (w *callerWords) breaks(s string) []int {
 		// after one that gets the space, the next begins a word too
 		if i > 0 && (len(out) == 0 || out[len(out)-1] != i) {
 			r, _ := utf8.DecodeLastRuneInString(s[:i])
+			r = composedTo(r)
 			// so does a stop of a language written without spaces; a
 			// character that may be taken out on the way counts for
 			// nothing, whatever is before it
@@ -217,7 +257,7 @@ func (w *callerWords) breaks(s string) []int {
 				continue
 			}
 		}
-		if w.opens(s[i+1:]) {
+		if word := s[i+1:]; w.asks(word) || !w.ruled && w.opens(word) {
 			out = append(out, i+1)
 		}
 	}
@@ -226,14 +266,16 @@ func (w *callerWords) breaks(s string) []int {
 // wordSpace is whether r parts two words, for Go or for JavaScript.
 func wordSpace(r rune) bool { return unicode.IsSpace(r) || r == '\ufeff' }
 
-// unshown is whether r is a control, a format or another character that
-// shows nothing, which may be taken out of a message before it is read, or
-// be left in, or part two words.
-func unshown(r rune) bool {
-	if r < 0x7f {
-		return r < ' ' && r != '\t' && r != '\n' && r != '\r'
+func unshown(r rune) bool { return claudetui.Unshown(r) }
+
+// composedTo is the last character r is read as once a message's are
+// composed.
+func composedTo(r rune) rune {
+	if r < utf8.RuneSelf {
+		return r
 	}
-	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+	last, _ := utf8.DecodeLastRuneInString(norm.NFC.String(string(r)))
+	return last
 }
 
 // blankWord is whether r is one of either.
@@ -244,6 +286,54 @@ func blankWord(r rune) bool { return wordSpace(r) || unshown(r) }
 func inWord(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsNumber(r) }
 
 func pathSlash(r rune) bool { return r == '/' || r == '\\' }
+
+// claudeAgents are the agents a Claude Code of the bridge's has: its own
+// (2.1.312 to 2.1.356), as it is given no other.
+var claudeAgents = []string{"Explore", "Plan", "claude", "claude-code-guide", "comment-thread-analyst", "fork", "general-purpose", "statusline-setup", "web-fetch", "worker"}
+
+// asksMax is the longest name looked at: a longer one is taken for an
+// agent's.
+const asksMax = 128
+
+// asks is whether the word text begins with names an agent, which Claude
+// Code takes for the user asking it to start that agent, and says so to the
+// model: "agent-" and a name, or in quotes a name and " (agent)". A
+// package's scope that begins so (@agent-infra/x) names none.
+func (w *callerWords) asks(text string) bool {
+	word, quoted := strings.CutPrefix(strings.TrimLeftFunc(text, unshown), `"`)
+	if quoted {
+		n := strings.IndexByte(word, '"')
+		return n >= 0 && strings.HasSuffix(strings.Map(func(r rune) rune {
+			if unshown(r) {
+				return -1
+			}
+			return r
+		}, word[:n]), " (agent)")
+	}
+	const of = "agent-"
+	var shown strings.Builder
+	var end rune // what the name ends at
+	for _, r := range word {
+		if unshown(r) {
+			continue
+		}
+		if c := composedTo(r); c < utf8.RuneSelf {
+			r = c
+		}
+		if r >= 0x80 || !inWord(r) && !strings.ContainsRune(":.@-", r) {
+			end = r
+			break
+		}
+		if n := shown.Len(); n > asksMax {
+			return true
+		} else if n < len(of) && r != rune(of[n]) {
+			return false
+		}
+		shown.WriteRune(r)
+	}
+	name, ok := strings.CutPrefix(shown.String(), of)
+	return ok && name != "" && (end != '/' || !w.known || slices.Contains(claudeAgents, name))
+}
 
 // opens is whether the word text begins with is a path, or a name the
 // folder has. One in quotes ends at the next quote, whatever is before that
@@ -288,12 +378,13 @@ func (w *callerWords) opens(text string) bool {
 // from the folder itself, or out of a folder.
 func (w *callerWords) path(word string, quoted bool) bool {
 	windows := w.wsl || runtime.GOOS == "windows"
-	shown := strings.Map(func(r rune) rune {
+	// as it is read, its characters composed
+	shown := norm.NFC.String(strings.Map(func(r rune) rune {
 		if unshown(r) {
 			return -1
 		}
 		return r
-	}, word)
+	}, word))
 	switch {
 	case shown[0] == '/', shown[0] == '~', strings.HasPrefix(shown, `\\`), windows && shown[0] == '\\':
 		return true
@@ -485,12 +576,13 @@ func (w *callerWords) cutShort(dir, name string) bool {
 	return l.unread || l.starts[plainWord(strings.TrimRight(name, `\`))]
 }
 
-// plainWord is a name without what two that are taken for one may differ in.
+// plainWord is a name without what two that are taken for one may differ in:
+// a letter's marks are parted from it, and gone with all that is unshown.
 func plainWord(s string) string {
 	return strings.Map(func(r rune) rune {
 		if blankWord(r) {
 			return -1
 		}
 		return unicode.ToLower(r)
-	}, norm.NFKC.String(s))
+	}, norm.NFKD.String(s))
 }

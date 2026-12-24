@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -23,9 +24,11 @@ import (
 )
 
 // callVendor is a vendor with an OpenAI Realtime API and Gemini Live. It keeps
-// every frame it was sent and answers as say has it. At /v1/realtime and at
+// every frame it was sent and answers as say has it ("close 1011" ends the
+// session with that code). At /v1/realtime and at
 // OpenRouter's address it takes what OpenAI does now and refuses its beta
-// (callVoiceRefusal); at DashScope's it takes anything.
+// (callVoiceRefusal); at DashScope's, what DashScope does
+// (callDashScopeRefusal).
 type callVendor struct {
 	mu     sync.Mutex
 	opened []*http.Request
@@ -54,6 +57,44 @@ func callVoiceRefusal(frame string, spoke bool) string {
 	}
 	if spoke && sess.Get("audio.output.voice").Exists() {
 		return refuse("cannot_update_voice", "session.audio.output.voice")
+	}
+	return ""
+}
+
+// callDashScopeRefusal is callVoiceRefusal for DashScope: an update with a
+// field outside the client events of Qwen-Omni-Realtime and
+// Qwen-Audio-Realtime, or a value they don't list, is refused whole.
+func callDashScopeRefusal(frame, model string) string {
+	refuse := func(field string) string {
+		return `{"type":"error","error":{"type":"invalid_request_error","code":"invalid_value","message":"refused","param":"session.` + field + `"}}`
+	}
+	omni := strings.Contains(model, "omni")
+	for f, v := range gjson.Get(frame, "session").Map() {
+		switch f {
+		case "modalities", "instructions":
+		case "turn_detection":
+			for k := range v.Map() {
+				if !slices.Contains([]string{"type", "threshold", "silence_duration_ms"}, k) {
+					return refuse(f + "." + k)
+				}
+			}
+		case "input_audio_format", "output_audio_format":
+			if v.String() != "pcm" {
+				return refuse(f)
+			}
+		case "input_audio_transcription":
+			if !omni || v.Raw != `{"model":"qwen3-asr-flash-realtime"}` {
+				return refuse(f)
+			}
+		case "tools":
+			for _, tool := range v.Array() {
+				if tool.Get("type").String() != "function" || tool.Get("function.name").String() == "" {
+					return refuse(f)
+				}
+			}
+		default: // a voice too: the page's names are none of its own
+			return refuse(f)
+		}
 	}
 	return ""
 }
@@ -98,7 +139,11 @@ func (u *callVendor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		u.mu.Unlock()
 		says := u.say(string(b))
 		if gjson.GetBytes(b, "type").String() == "session.update" {
-			if no := callVoiceRefusal(string(b), spoke); current && no != "" {
+			no := callVoiceRefusal(string(b), spoke)
+			if !current {
+				no = callDashScopeRefusal(string(b), r.URL.Query().Get("model"))
+			}
+			if no != "" {
 				says = []string{no}
 			} else {
 				u.mu.Lock()
@@ -107,6 +152,11 @@ func (u *callVendor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		for _, a := range says {
+			if n, ok := strings.CutPrefix(a, "close "); ok {
+				code, _ := strconv.Atoi(n)
+				c.Close(websocket.StatusCode(code), "org-SECRET may not")
+				return
+			}
 			spoke = spoke || strings.Contains(a, "audio.delta")
 			if c.Write(ctx, websocket.MessageText, []byte(a)) != nil {
 				return
@@ -208,6 +258,7 @@ type callVoicePage struct {
 	art        string
 	page, tok  string
 	callID, ws string
+	micRate    int    // what the shell is told to record at
 	up         string // the vendor's address
 }
 
@@ -265,7 +316,7 @@ func (v *callVoicePage) start(t *testing.T, more map[string]any) gjson.Result {
 		t.Fatalf("start: %d %s", rr.Code, rr.Body)
 	}
 	got := gjson.Parse(rr.Body.String())
-	v.callID, v.ws = got.Get("callId").String(), got.Get("wsPath").String()
+	v.callID, v.ws, v.micRate = got.Get("callId").String(), got.Get("wsPath").String(), int(got.Get("micRate").Int())
 	return got
 }
 
@@ -446,16 +497,21 @@ func TestCallVoiceSettingsOnceItSpoke(t *testing.T) {
 }
 
 // Each other vendor on the Realtime API is asked as its own docs have it:
-// DashScope in the beta's shape, OpenRouter in OpenAI's current one, with
-// the transcript and the voice only of a model that takes them.
+// DashScope in a shape of its own (callDashScopeRefusal) and at 16 kHz,
+// OpenRouter in OpenAI's current one, with the transcript and the voice
+// only of a model that takes them.
 func TestCallVoiceOtherVendors(t *testing.T) {
-	const flat, now = `{"modalities":["text","audio"],"voice":"alloy","input_audio_format":"pcm16","output_audio_format":"pcm16","input_audio_transcription":{"model":"whisper-1"}}`,
+	const flat, now = `{"modalities":["text","audio"],"input_audio_format":"pcm","output_audio_format":"pcm"}`,
 		`{"type":"realtime","output_modalities":["audio"]}`
-	for _, tc := range []struct{ model, path, beta, sess, heard, voice string }{
-		{"ds/qwen3-omni-flash-realtime", "/api-ws/v1/realtime", "realtime=v1", flat, "", ""},
-		{"or/openai/gpt-realtime-2.1", "/api/alpha/realtime", "", now, `{"model":"gpt-transcribe"}`, `"alloy"`},
-		{"or/elevenlabs/realtime-v1-mini", "/api/alpha/realtime", "", now, `{}`, ""},
-		{"or/qwen/qwen-audio-3.1-realtime-plus", "/api/alpha/realtime", "", now, "", ""},
+	for _, tc := range []struct {
+		model, path, beta, sess, heard, voice string
+		micRate                               int
+	}{
+		{"ds/qwen3-omni-flash-realtime", "/api-ws/v1/realtime", "realtime=v1", flat, "", "", 16000},
+		{"ds/qwen-audio-3.0-realtime-plus", "/api-ws/v1/realtime", "realtime=v1", flat, "", "", 16000},
+		{"or/openai/gpt-realtime-2.1", "/api/alpha/realtime", "", now, `{"model":"gpt-transcribe"}`, `"shimmer"`, 24000},
+		{"or/elevenlabs/realtime-v1-mini", "/api/alpha/realtime", "", now, `{}`, "", 24000},
+		{"or/qwen/qwen-audio-3.1-realtime-plus", "/api/alpha/realtime", "", now, "", "", 24000},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
 			v := callVoiceServe(t, func(frame string) []string {
@@ -481,7 +537,10 @@ func TestCallVoiceOtherVendors(t *testing.T) {
 			if err := provider.Save(p); err != nil {
 				t.Fatal(err)
 			}
-			c := v.open(t, tc.model, nil)
+			c := v.open(t, tc.model, map[string]any{"voice": "airy", "tools": []map[string]any{{"name": "weather", "description": "Get weather"}}})
+			if v.micRate != tc.micRate {
+				t.Errorf("the shell records at %d, not %d", v.micRate, tc.micRate)
+			}
 			sess := v.u.waitTaken(t, 1)
 			for at, want := range gjson.Parse(tc.sess).Map() {
 				if got := sess.Get(at).Raw; got != want.Raw {
@@ -527,18 +586,78 @@ func TestCallVoiceCurrentAPI(t *testing.T) {
 		{"https://relay.example/v1", "gpt-realtime", true, "gpt-transcribe"},
 		{"https://relay.example/v1", "openai/gpt-realtime", true, "gpt-transcribe"},
 		{"https://relay.example/v1", "step-realtime", false, "whisper-1"},
-		{"https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen3-omni-flash-realtime", false, "whisper-1"},
+		{"https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen3-omni-flash-realtime", false, "qwen3-asr-flash-realtime"},
 	} {
 		got := at(tc.base, tc.model)
 		if got.currentAPI() != tc.now || got.transcription()["model"] != tc.heard {
 			t.Errorf("%s at %s: current %v, heard by %v", tc.model, tc.base, got.currentAPI(), got.transcription())
 		}
 	}
-	if err := provider.SetDisabledModels([]string{"p/gpt-transcribe"}); err != nil {
+	if err := provider.SetDisabledModels([]string{"p/gpt-transcribe", "p/qwen3-asr-flash-realtime"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := at("https://api.openai.com/v1", "gpt-realtime").transcription(); got != nil {
-		t.Errorf("with its model off: %v", got)
+	for base, model := range map[string]string{
+		"https://api.openai.com/v1":                         "gpt-realtime",
+		"https://dashscope.aliyuncs.com/compatible-mode/v1": "qwen3-omni-flash-realtime",
+	} {
+		if got := at(base, model).transcription(); got != nil {
+			t.Errorf("%s with its model off: %v", model, got)
+		}
+	}
+}
+
+// The session each vendor is asked for, whole. DashScope's has PCM at 16 kHz
+// under its own name, a tool inside "function", its own transcriber and no
+// OpenAI voice, as its client events have it; everyone else's is as it was.
+func TestCallVoiceSessions(t *testing.T) {
+	fresh(t)
+	const (
+		nested = `"tools":[{"function":{"description":"Get weather","name":"weather","parameters":{"properties":{},"type":"object"}},"type":"function"}]`
+		plain  = `"tools":[{"description":"Get weather","name":"weather","parameters":{"properties":{},"type":"object"},"type":"function"}]`
+		vad    = `"turn_detection":{"prefix_padding_ms":300,"silence_duration_ms":500,"threshold":0.5,"type":"server_vad"}`
+		dash   = `"turn_detection":{"silence_duration_ms":500,"threshold":0.5,"type":"server_vad"}`
+		pcm    = `"format":{"rate":24000,"type":"audio/pcm"}`
+
+		openAI = `{"audio":{"input":{` + pcm + `,"transcription":{"model":"gpt-transcribe"},` + vad + `},"output":{` + pcm + `,"voice":"shimmer"}},"instructions":"Be helpful","output_modalities":["audio"],` + plain + `,"type":"realtime"}`
+		beta   = `{"input_audio_format":"pcm16","input_audio_transcription":{"model":"whisper-1"},"instructions":"Be helpful","modalities":["text","audio"],"output_audio_format":"pcm16",` + plain + `,` + vad + `,"voice":"shimmer"}`
+		omni   = `{"input_audio_format":"pcm","input_audio_transcription":{"model":"qwen3-asr-flash-realtime"},"instructions":"Be helpful","modalities":["text","audio"],"output_audio_format":"pcm",` + nested + `,` + dash + `}`
+		audio  = `{"input_audio_format":"pcm","instructions":"Be helpful","modalities":["text","audio"],"output_audio_format":"pcm",` + nested + `,` + dash + `}`
+	)
+	const ds, magpie = "https://dashscope.aliyuncs.com/compatible-mode/v1", "http://192.168.1.9:3425/v1"
+	for _, tc := range []struct {
+		preset, base, model string
+		micRate             int
+		want                string
+	}{
+		{"", "https://api.openai.com/v1", "gpt-realtime-2.1", 24000, openAI},
+		{"", "https://relay.example/v1", "gpt-realtime", 24000, openAI},
+		{"", "https://openrouter.ai/api/v1", "openai/gpt-realtime", 24000, openAI},
+		{"", "https://me.openai.azure.com/openai/v1", "my-voice", 24000, strings.Replace(openAI, "gpt-transcribe", "whisper-1", 1)},
+		{"", "https://relay.example/v1", "step-realtime", 24000, beta},
+		{provider.RemoteMagpiePreset, magpie, "oa/gpt-realtime", 24000, openAI},
+		{provider.RemoteMagpiePreset, magpie, "step/step-realtime", 24000, beta},
+		{"", ds, "qwen3-omni-flash-realtime", 16000, omni},
+		{"", ds, "qwen3.5-omni-plus-realtime", 16000, omni},
+		{"", ds, "qwen-audio-3.0-realtime-plus", 16000, audio},
+		{provider.RemoteMagpiePreset, magpie, "ds/qwen3-omni-flash-realtime", 16000, omni},
+	} {
+		target := &realtimeCallTarget{Protocol: callProtoOpenAIRealtime, Provider: provider.Provider{ID: "p", Preset: tc.preset, Chat: tc.base}, Model: tc.model}
+		b := &callBridge{target: target, cs: &callSession{prompt: "Be helpful", voice: "airy", tools: []callToolDef{{Name: "weather", Description: "Get weather"}}}}
+		got, err := json.Marshal(b.setup())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := `{"session":` + tc.want + `,"type":"session.update"}`; string(got) != want {
+			t.Errorf("%s at %s is asked for\n%s\nnot\n%s", tc.model, tc.base, got, want)
+		}
+		if target.micRate() != tc.micRate {
+			t.Errorf("%s at %s listens at %d", tc.model, tc.base, target.micRate())
+		}
+		b.cs.held = true
+		held, _ := json.Marshal(b.sessionUpdate())
+		if at := gjson.GetManyBytes(held, "session.turn_detection", "session.audio.input.turn_detection"); at[0].Raw+at[1].Raw != "null" {
+			t.Errorf("%s at %s, a held turn: %s", tc.model, tc.base, held)
+		}
 	}
 }
 
@@ -648,6 +767,28 @@ func TestCallVoiceModelOff(t *testing.T) {
 	}
 	if n := v.u.sessions(); n != 0 {
 		t.Errorf("the vendor was asked for %d sessions", n)
+	}
+}
+
+// A provider kept to some agents (provider.SetOnlyAgents) takes no page's
+// call: the next provider with a voice does, asked for by name or not.
+func TestCallVoiceOfAProviderKeptToOthers(t *testing.T) {
+	v := callVoiceServe(t, callVoiceOpenAISays)
+	pid, _, _ := strings.Cut(callVoiceOpenAI, "/")
+	if err := provider.SetOnlyAgents(pid, []string{"claude"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, asked := range []string{callVoiceOpenAI, ""} {
+		if got := v.start(t, map[string]any{"model": asked}); got.Get("protocol").String() == callProtoOpenAIRealtime {
+			t.Errorf("asked for %q: %s", asked, got)
+		}
+	}
+	// pages among its agents: it takes the call again
+	if err := provider.SetOnlyAgents(pid, []string{"claude", SampleAgent}); err != nil {
+		t.Fatal(err)
+	}
+	if got := v.start(t, map[string]any{"model": callVoiceOpenAI}); got.Get("protocol").String() != callProtoOpenAIRealtime {
+		t.Errorf("with pages among its agents: %s", got)
 	}
 }
 
@@ -789,6 +930,63 @@ func TestCallVoiceEnds(t *testing.T) {
 	}
 }
 
+// A voice call whose voice is gone goes on in typed turns, and what was typed
+// over it is asked there again. Those turns pass every check a call's turns
+// do: the viewer's token, a browser that may be here, the minute the voice
+// spent from too, and the provider's budget.
+func TestCallVoiceGoesOnInTurns(t *testing.T) {
+	v := callVoiceServe(t, callVoiceOpenAISays)
+	u := newSampleUpstream(t, func(map[string]any) (int, string) { return 200, sampleSSE("end_turn", "typed") })
+	artifactSamples = newMinuteLimit(5)
+	c := v.open(t, callVoiceOpenAI, nil) // the first of the minute
+	callVoiceSend(t, c, map[string]any{"type": "text", "text": "hi"})
+	callVoiceUntil(t, c, "reply") // the second
+	c.Close(websocket.StatusNormalClosure, "")
+	v.u.waitClosed(t)
+
+	h, path := v.ts.Config.Handler, "/a/"+v.art+"/_api/call"
+	turn := func(text string) map[string]any {
+		return map[string]any{"t": v.tok, "op": "turn", "callId": v.callID, "text": text}
+	}
+	refused := func(what string, rr *httptest.ResponseRecorder, status int, code string, asked int) {
+		t.Helper()
+		if got := gjson.Get(rr.Body.String(), "error.code").String(); rr.Code != status || got != code {
+			t.Errorf("%s: %d %s, want %d %s", what, rr.Code, rr.Body, status, code)
+		}
+		if n := len(u.bodies()); n != asked {
+			t.Errorf("%s: %d turns asked, want %d", what, n, asked)
+		}
+	}
+	for _, tok := range []string{"", v.page} {
+		b := turn("the page asks")
+		b["t"] = tok
+		refused("the token "+tok, postLocalJSON(t, h, path, b), http.StatusForbidden, "not_granted", 0)
+	}
+	b, _ := json.Marshal(turn("from elsewhere"))
+	away := httptest.NewRequest(http.MethodPost, "http://127.0.0.1"+path, strings.NewReader(string(b)))
+	away.Host, away.RemoteAddr = "127.0.0.1:4141", "192.0.2.7:54321"
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, away)
+	refused("another computer", rr, http.StatusForbidden, "", 0)
+
+	// the third, by a model that chats: the page named a voice one
+	if rr := postLocalJSON(t, h, path, turn("again")); rr.Code != http.StatusOK || gjson.Get(rr.Body.String(), "replyText").String() != "typed" {
+		t.Fatalf("a turn: %d %s", rr.Code, rr.Body)
+	}
+	// the fourth, with the provider's budget spent
+	usage.Append(usage.Record{Time: time.Now(), Agent: SampleAgent, Provider: "fake", Model: "claude-sonnet-4-5", Input: 5000, Status: 200})
+	if err := provider.SetTokenBudget("fake", provider.SpendDay, &provider.SpendCap{Tokens: 1000, Period: provider.SpendDay}); err != nil {
+		t.Fatal(err)
+	}
+	refused("past the budget", postLocalJSON(t, h, path, turn("again")), http.StatusBadGateway, "rate_limited", 1)
+	if err := provider.SetTokenBudget("fake", provider.SpendDay, nil); err != nil {
+		t.Fatal(err)
+	}
+	// the fifth, and the minute is spent
+	postLocalJSON(t, h, path, turn("again"))
+	refused("past the minute", postLocalJSON(t, h, path, turn("again")), http.StatusTooManyRequests, "rate_limited", 2)
+}
+
 // What the vendor says of an account stays out of the page.
 func TestCallVoiceErrorNamesNoAccount(t *testing.T) {
 	v := callVoiceServe(t, func(frame string) []string {
@@ -802,6 +1000,109 @@ func TestCallVoiceErrorNamesNoAccount(t *testing.T) {
 	e := callVoiceUntil(t, c, "error").String()
 	if strings.Contains(e, "SECRET") || strings.Contains(e, "example.com") || !strings.Contains(e, "insufficient_quota") {
 		t.Errorf("the page was told %s", e)
+	}
+}
+
+// A call the other side ended says so once, and says Magpie held it back only
+// when it did: a vendor closes with the same code.
+func TestCallVoiceSaysWhoEndedIt(t *testing.T) {
+	const over, held = "the voice model ended the call; Magpie's Usage says why", "Magpie ended the call: something in it may not be sent"
+	secret := "sk-ant-api03-" + strings.Repeat("Ab3x", 20)
+	for _, c := range []struct {
+		name, model, text string
+		says              []string
+		code, want        string
+	}{
+		{"refused", callVoiceOpenAI, "hi", []string{"close 1008"}, "upstream_error", over},
+		{"refused by Gemini", callVoiceGemini, "hi", []string{"close 1008"}, "upstream_error", over},
+		{"broken", callVoiceOpenAI, "hi", []string{"close 1011"}, "upstream_error", over},
+		{"after its own word", callVoiceOpenAI, "hi", []string{`{"type":"error","error":{"code":"session_expired","message":"org-SECRET"}}`, "close 4000"},
+			"upstream_error", "the voice model answered with an error (session_expired)"},
+		{"done", callVoiceOpenAI, "hi", []string{"close 1000"}, "", ""},
+		{"away", callVoiceOpenAI, "hi", []string{"close 1001"}, "", ""},
+		{"held back", callVoiceOpenAI, "key " + secret, nil, "not_granted", held},
+		{"held back from Gemini", callVoiceGemini, "key " + secret, nil, "not_granted", held},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			v := callVoiceServe(t, func(frame string) []string {
+				if gjson.Get(frame, "type").String() == "response.create" || gjson.Get(frame, "clientContent").Exists() {
+					return c.says
+				}
+				return nil
+			})
+			if err := settings.Save(settings.Settings{Redact: true, RedactActions: map[string]string{"API_KEY": "block"}}); err != nil {
+				t.Fatal(err)
+			}
+			ws := v.open(t, c.model, nil)
+			callVoiceSend(t, ws, map[string]any{"type": "text", "text": c.text})
+			errs := callVoiceErrors(t, ws)
+			v.u.waitClosed(t)
+			if c.want == "" {
+				if len(errs) != 0 {
+					t.Errorf("the page was told %s", errs)
+				}
+				return
+			}
+			if len(errs) != 1 || errs[0].Get("message").String() != c.want || errs[0].Get("code").String() != c.code {
+				t.Errorf("the page was told %s, want %s %q", errs, c.code, c.want)
+			}
+			for _, f := range v.u.sent() {
+				if strings.Contains(f, secret) {
+					t.Errorf("the vendor was sent %s", f)
+				}
+			}
+		})
+	}
+}
+
+// A reply that failed comes with no error event of its own: the shell is told
+// before it listens again, and the call goes on.
+func TestCallVoiceSaysAReplyFailed(t *testing.T) {
+	n := 0
+	v := callVoiceServe(t, func(frame string) []string {
+		if gjson.Get(frame, "type").String() != "response.create" {
+			return nil
+		}
+		if n++; n > 1 {
+			return callVoiceOpenAISays(frame)
+		}
+		return []string{`{"type":"response.done","response":{"status":"failed","status_details":{"type":"failed","error":{"type":"insufficient_quota","code":"credit_gone","message":"org-SECRET is out of credit"}}}}`}
+	})
+	c := v.open(t, callVoiceOpenAI, nil)
+	callVoiceSend(t, c, map[string]any{"type": "text", "text": "hi"})
+	var told []string
+	for {
+		_, b := rtRead(t, c)
+		told = append(told, b)
+		if ev := gjson.Parse(b); ev.Get("type").String() == "state" && ev.Get("state").String() == "listening" {
+			break
+		}
+	}
+	if len(told) != 2 || gjson.Get(told[0], "message").String() != "the voice model answered with an error (credit_gone)" || !gjson.Get(told[0], "unanswered").Bool() {
+		t.Errorf("the page was told %s", told)
+	}
+	callVoiceSend(t, c, map[string]any{"type": "text", "text": "again"})
+	if ev := callVoiceUntil(t, c, "reply"); ev.Get("text").String() != "Sunny 22C" {
+		t.Errorf("the next one got %s", ev)
+	}
+}
+
+// callVoiceErrors is the errors the shell is told until its socket ends.
+func callVoiceErrors(t *testing.T, c *websocket.Conn) (errs []gjson.Result) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for {
+		_, b, err := c.Read(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				t.Fatal("the call's voice never ended")
+			}
+			return errs
+		}
+		if ev := gjson.ParseBytes(b); ev.Get("type").String() == "error" {
+			errs = append(errs, ev)
+		}
 	}
 }
 
