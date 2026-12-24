@@ -11,11 +11,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/yetone/magpie/internal/lazyre"
+	"github.com/yetone/magpie/internal/plugin"
 )
 
 var lastQuotas lastQuotasT
@@ -78,6 +80,7 @@ func keepLast(q SubscriptionQuota, user string) SubscriptionQuota {
 		return q
 	}
 	key := q.Provider + "/" + strings.ToLower(user)
+	plugged := slices.ContainsFunc(plugin.Cached(), func(pp plugin.Provider) bool { return PluginID(pp.ID) == q.Provider })
 	c := &lastQuotas
 	c.Lock()
 	defer c.Unlock()
@@ -134,6 +137,11 @@ func keepLast(q SubscriptionQuota, user string) SubscriptionQuota {
 		out.ReadError = q.Error
 	}
 	out.Name, out.Icon, out.User = q.Name, q.Icon, q.User
+	// a plugin's account row has the plan last told (keepPluginPlan), newer
+	// than the kept reading's when a read since brought no windows to keep
+	if plugged && q.Plan != "" {
+		out.Plan = q.Plan
+	}
 	if out.Name == "" {
 		out.Name, out.Icon = c.m[key].Q.Name, c.m[key].Q.Icon
 	}

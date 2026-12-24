@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,6 +63,30 @@ func TestPluginReadingPlanReplacesAKeptOne(t *testing.T) {
 	}
 	if got := rowPlan(); got != "Fake Pro" {
 		t.Fatalf("row plan %q after the reading; want Fake Pro", got)
+	}
+
+	// a reading kept from before the plan changed, and no read since that
+	// had windows to keep: the card still says the row's plan
+	old := SubscriptionQuota{Provider: PluginID("fakeco"), User: "a@fake", Plan: "Old Starter",
+		Windows: []QuotaWindow{{Name: "5 hours", Used: 10}}}
+	keepLast(old, "a@fake")
+	l := Login{Agent: "plugin:fakeco", User: "a@fake", Plan: rowPlan(), On: true}
+	if q := keptLoginUsage([]Login{l})["a@fake"]; q.Plan != "Fake Pro" || len(q.Windows) == 0 {
+		t.Fatalf("kept card: %+v; want the row's plan over the kept one", q)
+	}
+	stale := old
+	stale.From = ""
+	found := false
+	for _, q := range withAccountReadings([]SubscriptionQuota{stale}) {
+		if strings.EqualFold(q.User, "a@fake") {
+			found = true
+			if q.Plan != "Fake Pro" {
+				t.Fatalf("usage card plan %q; want Fake Pro", q.Plan)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no usage card for a@fake")
 	}
 }
 

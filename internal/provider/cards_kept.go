@@ -144,7 +144,7 @@ func withAccountReadings(cards []SubscriptionQuota) []SubscriptionQuota {
 				q.Provider, q.Name, q.Icon, q.User = id, out[i].Name, out[i].Icon, out[i].User
 				out[i] = q
 			}
-			out[i] = withHeardClaude(out[i], l)
+			out[i] = withRowPlan(withHeardClaude(out[i], l), l)
 			continue
 		}
 		if !ok {
@@ -157,9 +157,20 @@ func withAccountReadings(cards []SubscriptionQuota) []SubscriptionQuota {
 		}
 		f := accountCard(l.Agent)
 		q.Provider, q.Name, q.Icon, q.User = id, f.name, f.icon, l.User
-		out = append(out, q)
+		out = append(out, withRowPlan(q, l))
 	}
 	return out
+}
+
+// withRowPlan is q, the card of l, with the plan on l's row when l is a
+// plugin's account: every read that names a plan writes it there
+// (keepPluginPlan), while the kept reading takes it only with windows, so
+// its plan can be an old one (Antigravity Starter after the account was Pro).
+func withRowPlan(q SubscriptionQuota, l Login) SubscriptionQuota {
+	if l.Plan != "" && strings.HasPrefix(l.Agent, "plugin:") {
+		q.Plan = l.Plan
+	}
+	return q
 }
 
 // withHeardClaude is q, the card of the Claude account l, with what
