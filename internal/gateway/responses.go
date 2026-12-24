@@ -1264,25 +1264,41 @@ func mergeTurns(msgs []Message) []Message {
 }
 
 // responseInstructions applies the existing cache-preserving mapping only
-// at an API that cannot keep native Responses instruction items.
+// at an API that cannot keep native Responses instruction items. A system
+// turn before the first reply goes in the system prompt, one after it in
+// its turn as a reminder; once the conversation has left Claude Code's
+// plan mode, the exit notice's words stand in the system prompt where the
+// entry notice's were (planMode, #10332).
 func responseInstructions(r *Request) *Request {
 	if !slices.ContainsFunc(r.Messages, func(m Message) bool { return m.Role == "system" || m.Role == "developer" }) {
 		return r
 	}
-	out := *r
-	out.Messages = nil
+	plan := planMode{entry: -1}
 	replied := false
 	for _, m := range r.Messages {
-		if m.Role == "assistant" || slices.ContainsFunc(m.Parts, func(p Part) bool {
-			return p.Kind == ToolCall || p.Kind == ToolResult || p.Kind == Thinking
-		}) {
-			replied = true
+		replied = replied || turnReplies(m)
+		if m.Role == "system" || m.Role == "developer" {
+			for _, p := range m.Parts {
+				if p.Kind == Text && p.Text != "" {
+					plan.see(p.Text, replied)
+				}
+			}
 		}
+	}
+	out := *r
+	out.Messages = nil
+	replied = false
+	block := 0 // the system text blocks before the first reply told so far
+	for _, m := range r.Messages {
+		replied = replied || turnReplies(m)
 		if m.Role == "system" || m.Role == "developer" {
 			if t := text(m.Parts); t != "" {
 				if replied {
 					out.Messages = append(out.Messages, Message{Role: "user", Parts: []Part{{Kind: Text, Text: "<system-reminder>\n" + t + "\n</system-reminder>"}}})
 				} else {
+					if plan.left() {
+						t = plan.text(m.Parts, &block)
+					}
 					if out.System != "" {
 						out.System += "\n\n"
 					}
@@ -1295,6 +1311,116 @@ func responseInstructions(r *Request) *Request {
 	}
 	out.Messages = mergeTurns(out.Messages)
 	return &out
+}
+
+// turnReplies is whether m is a reply or carries one's mark: from it on,
+// a system turn is told in its turn, not in the system prompt.
+func turnReplies(m Message) bool {
+	return m.Role == "assistant" || slices.ContainsFunc(m.Parts, func(p Part) bool {
+		return p.Kind == ToolCall || p.Kind == ToolResult || p.Kind == Thinking
+	})
+}
+
+// Claude Code's plan-mode notices, each at the start of a line of a system
+// turn's text (Claude Code 2.1.316's own words): the entry notice, the
+// exit notice after ExitPlanMode's approval, and the words that say plan
+// mode is back (its full notice again, the re-entry notice, or the short
+// notice it repeats while planning).
+const (
+	planModeEntry = "Plan mode is active"
+	planModeExit  = "## Exited Plan Mode"
+)
+
+var planModeBack = []string{planModeEntry, "## Re-entering Plan Mode", "Plan mode still active"}
+
+// planMode is the plan-mode switch a conversation's system turns make, read
+// a text block at a time, in order (see). A session that starts in Claude
+// Code's plan mode has the entry notice ("Plan mode is active ... you MUST
+// NOT make any edits ...") in a system turn before the first reply, which
+// the system prompt carries, and after the plan's approval the exit notice
+// in a system turn after the replies, which is told in its turn. The
+// prompt went on saying not to edit, and a model called ExitPlanMode again
+// and again without starting (#10332, jieyuhuayang). Once the latest
+// switch left plan mode, the exit notice's words take the entry notice's
+// place in the prompt, from its first words to the end of its block, as
+// latestModeInSystem keeps Codex's latest collaboration mode there; the
+// prompt changes once, at the exit, not on every turn. Only a system or
+// developer turn's own words switch the mode: the same words in a user's
+// message or a tool's output say nothing of it. A conversation with no
+// exit after an entry the prompt carries is told as before.
+type planMode struct {
+	blocks int    // the text blocks seen
+	entry  int    // the block before the first reply with the entry notice, or -1
+	at     int    // where in it the entry notice starts
+	exit   string // the latest exit notice, to its block's end; "" when plan mode came back
+}
+
+// see reads a system turn's next text block, and whether a reply came
+// before it.
+func (p *planMode) see(t string, replied bool) {
+	k := p.blocks
+	p.blocks++
+	if !replied {
+		if i := lineStart(t, planModeEntry); i >= 0 {
+			p.entry, p.at = k, i
+		}
+		return
+	}
+	if p.entry < 0 {
+		return
+	}
+	out, back := lineStart(t, planModeExit), -1
+	for _, s := range planModeBack {
+		back = max(back, lineStart(t, s))
+	}
+	switch {
+	case out > back:
+		p.exit = t[out:]
+	case back >= 0:
+		p.exit = ""
+	}
+}
+
+// left is whether the conversation's latest plan-mode switch left plan
+// mode, the entry notice in a block before the first reply.
+func (p *planMode) left() bool { return p.entry >= 0 && p.exit != "" }
+
+// said is block k's words as the system prompt carries them.
+func (p *planMode) said(k int, t string) string {
+	if k != p.entry || !p.left() {
+		return t
+	}
+	return t[:p.at] + p.exit
+}
+
+// text is text(parts) as the system prompt carries it, *block counting
+// the text blocks before the first reply told so far.
+func (p *planMode) text(parts []Part, block *int) string {
+	var b strings.Builder
+	for _, q := range parts {
+		if q.Kind != Text {
+			continue
+		}
+		if q.Text != "" {
+			b.WriteString(p.said(*block, q.Text))
+			*block++
+		}
+	}
+	return b.String()
+}
+
+// lineStart is where s first starts a line of t, or -1.
+func lineStart(t, s string) int {
+	for from := 0; ; {
+		i := strings.Index(t[from:], s)
+		if i < 0 {
+			return -1
+		}
+		if i += from; i == 0 || t[i-1] == '\n' {
+			return i
+		}
+		from = i + 1
+	}
 }
 
 // imageURL is an image part's image_url, a string or an object with a url
@@ -2238,18 +2364,29 @@ type responsesDecoder struct {
 	// to run and a kind magpie doesn't know (noteItem)
 	gave             bool
 	dropped, unknown []string
+	// what the deltas gave, for what a done item or the reply's last event
+	// says alone (responses_end.go): an event of any output item came; the
+	// messages and the reasoning given; a reasoning item is open
+	items           bool
+	texts, thoughts deltasGiven
+	thinkBegan      bool
 }
 
 // rCall is a function_call item added before its arguments came (#3985):
 // an upstream may add every call of a turn before any is argued, and a
 // start given then would close the call before it with none of its own.
 // Its lines are kept as they came and read when its own first arguments
-// or its item done arrives.
+// or its item done arrives. One added without a name waits until its done
+// events name it (#11235), since the client is told a call's name as it
+// starts.
 type rCall struct {
 	itemID string
+	callID string
 	index  int      // the output_index its events name
 	lines  []string // its added, argument and item done lines
 	ended  bool     // its output_item.done came
+	listed bool     // the reply's last event lists it (waitingAs)
+	name   string   // the first name an event gave it; it waits for one
 }
 
 // waitingCall is the call waiting whose item an event names, by item_id
@@ -2456,6 +2593,7 @@ func (d *responsesDecoder) decodeEvent(data string, emit func(Event)) error {
 		OutputIndex *int   `json:"output_index"`
 		// function_call_arguments.done's
 		Arguments string `json:"arguments"`
+		Name      string `json:"name"`
 		Response  struct {
 			ID                string `json:"id"`
 			Model             string `json:"model"`
@@ -2492,11 +2630,12 @@ func (d *responsesDecoder) decodeEvent(data string, emit func(Event)) error {
 			emit(Event{Kind: KStart, MsgID: ev.Response.ID, Model: ev.Response.Model})
 		}
 	case "response.output_item.added":
+		d.items = true
 		d.endCall(emit)
 		if ev.Item.Type == "function_call" {
 			if d.giving == nil {
 				// the call waits for its own arguments (#3985)
-				c := &rCall{itemID: ev.Item.ID, lines: []string{data}}
+				c := &rCall{itemID: ev.Item.ID, callID: ev.Item.CallID, name: ev.Item.Name, lines: []string{data}}
 				if ev.OutputIndex != nil {
 					c.index = *ev.OutputIndex
 				}
@@ -2505,11 +2644,14 @@ func (d *responsesDecoder) decodeEvent(data string, emit func(Event)) error {
 			}
 			d.called, d.calling, d.gave = true, true, true
 			d.noteGiven(ev.Item)
-			emit(Event{Kind: KToolStart, ID: ev.Item.CallID, Name: ev.Item.Name})
+			emit(Event{Kind: KToolStart, ID: ev.Item.CallID, Name: cmp.Or(ev.Item.Name, d.giving.name)})
+		}
+		if ev.Item.Type == "message" {
+			d.texts.since = false
 		}
 		if ev.Item.Type == "reasoning" {
 			// an item of its own, by the id the upstream gave it (#1445)
-			d.thought = false
+			d.thought, d.thinkBegan, d.thoughts.since = false, true, false
 			emit(Event{Kind: KThinkStart, ID: ev.Item.ID})
 			if d.addedID == nil {
 				d.addedID = map[int]string{}
@@ -2520,7 +2662,11 @@ func (d *responsesDecoder) decodeEvent(data string, emit func(Event)) error {
 		}
 	case "response.output_text.delta":
 		d.endCall(emit)
-		d.gave = d.gave || ev.Delta != ""
+		d.items = true
+		if ev.Delta != "" {
+			d.gave = true
+			d.texts.delta(ev.ItemID, ev.OutputIndex)
+		}
 		emit(Event{Kind: KText, Text: ev.Delta})
 	case "response.reasoning_summary_part.added":
 		// a summary comes in parts, each a heading and its paragraph; a
@@ -2537,13 +2683,18 @@ func (d *responsesDecoder) decodeEvent(data string, emit func(Event)) error {
 		if ev.Delta != "" && (ev.Type == "response.reasoning_summary_text.delta" || ev.Type == "response.reasoning_summary.delta") {
 			d.thought = true
 		}
+		d.items = true
+		if ev.Delta != "" {
+			d.thoughts.delta(ev.ItemID, ev.OutputIndex)
+		}
 		emit(Event{Kind: KThink, Text: ev.Delta})
 	case "response.function_call_arguments.delta":
+		d.items = true
 		if d.giving == nil {
 			if c := d.waitingCall(ev.ItemID, ev.OutputIndex); c != nil {
 				c.lines = append(c.lines, data)
-				if d.calling {
-					return nil // the open call keeps its own; this one waits its turn
+				if d.calling || c.name == "" {
+					return nil // the open call keeps its own; this one waits its turn, or its name
 				}
 				return d.give(c, emit)
 			}
@@ -2557,6 +2708,7 @@ func (d *responsesDecoder) decodeEvent(data string, emit func(Event)) error {
 		if d.giving == nil {
 			if c := d.waitingCall(ev.ItemID, ev.OutputIndex); c != nil {
 				c.lines = append(c.lines, data)
+				c.name = cmp.Or(c.name, ev.Name)
 				return nil
 			}
 		}
@@ -2564,11 +2716,13 @@ func (d *responsesDecoder) decodeEvent(data string, emit func(Event)) error {
 			d.full = ev.Arguments
 		}
 	case "response.output_item.done":
+		d.items = true
 		d.noteItem(ev.Item.Type)
 		if ev.Item.Type == "function_call" {
 			if d.giving == nil {
 				if c := d.waitingCall(ev.Item.ID, ev.OutputIndex); c != nil {
 					c.lines = append(c.lines, data)
+					c.name = cmp.Or(c.name, ev.Item.Name)
 					c.ended = true
 					if d.calling {
 						return nil // it goes when the open call is done with its own
@@ -2601,6 +2755,7 @@ func (d *responsesDecoder) decodeEvent(data string, emit func(Event)) error {
 			}
 			return nil
 		}
+		d.giveDone(ev.Item, ev.OutputIndex, emit)
 		if ev.Item.Type == "reasoning" && ev.Item.EncryptedContent != "" {
 			// sealed: the item as the upstream wrote it, for a Responses
 			// client and for its next request (#1445). An encoder knows
@@ -2650,7 +2805,11 @@ func (d *responsesDecoder) decodeEvent(data string, emit func(Event)) error {
 				Resets: saidResets(data, time.Now()), VendorCode: streamErrorCode(data, code)})
 			return nil
 		}
-		// the reply ends: every call still waiting goes before its stop
+		// what only this event lists, then, as the reply ends, every call
+		// still waiting before its stop
+		if err := d.giveListed(data, ev.Response.Output, ev.Type == "response.completed" && ev.Response.Status != "incomplete", emit); err != nil {
+			return err
+		}
 		if err := d.giveWaiting(true, emit); err != nil {
 			return err
 		}
@@ -2667,14 +2826,7 @@ func (d *responsesDecoder) decodeEvent(data string, emit func(Event)) error {
 				stop = "filter"
 			}
 		} else if d.called {
-			// the ChatGPT backend's completed response lists no output
-			stop = "tool"
-		} else {
-			for _, it := range ev.Response.Output {
-				if it.Type == "function_call" || it.Type == "custom_tool_call" || it.Type == "tool_search_call" {
-					stop = "tool"
-				}
-			}
+			stop = "tool" // every call the reply made was given, one listed here alone included
 		}
 		emit(Event{Kind: KStop, Stop: stop})
 		u := ev.Response.Usage.usage()

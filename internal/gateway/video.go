@@ -507,6 +507,7 @@ func readFilming(r *http.Request) (filming, error) {
 		if err != nil {
 			return f, err
 		}
+		body = onceNamed(body)
 		var in struct {
 			Model           string          `json:"model"`
 			Prompt          string          `json:"prompt"`
@@ -1241,6 +1242,7 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 			tries = t
 		}
 	}
+	f.Extra = heldExtra(r, tries, f.Extra)
 	call.To = provider.Chat
 	prompt := f.Prompt
 	var hits, extra maskHits
@@ -1302,8 +1304,10 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 		side.tryAt(candidateOf(v.p, m.Model), at)(code, err)
 		// a group's next member is asked as a chat's would be: while this
 		// one can't make videos, its vendor fails, is out of quota or
-		// doesn't serve the model; a refusal of the request is the request's
-		if err == nil || ctx.Err() != nil || i+1 == len(tries) || !v.unfit && !retryableOn(v.p, code, []byte(err.Error())) {
+		// doesn't serve the model, or its moderation turned the prompt or
+		// images away (mediaRefused, #11111); any other refusal of the
+		// request is the request's
+		if err == nil || ctx.Err() != nil || i+1 == len(tries) || !v.unfit && !retryableOn(v.p, code, []byte(err.Error())) && !mediaRefused(code, err) {
 			break
 		}
 		skipped = append(skipped, m.Provider.ID+"/"+m.Model+": "+err.Error())
@@ -1316,10 +1320,12 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 		if len(skipped) > 0 {
 			msg += " (tried first: " + call.Fallback + ")"
 		}
-		side.end(p, model, code, errors.New(msg), Usage{})
-		fail(code, msg)
+		code, err = agentLeft(r, code, errors.New(msg))
+		side.end(p, model, code, err, Usage{})
+		fail(code, err.Error())
 		return
 	}
+	code, err = agentLeft(r, code, err)
 	b, remote, custom, field, onKey := v.answer, v.remote, v.custom, v.field, v.onKey
 	call.Millis, call.Status = time.Since(start).Milliseconds(), code
 	var started map[string]any
@@ -1336,8 +1342,10 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		cost = mediaCost(p, model, start, filmUse(model, f))
 	}
-	appendUsage(r, usage.Record{RouteID: side.id(), Operation: "generate_content", Time: start, Agent: call.Agent, Via: call.Via, Provider: p.ID, Host: p.Where(), Model: model, Requested: call.Model, ProviderAccount: accountOf(p),
-		Millis: call.Millis, Status: call.Status, Session: sessionOf(r.Header), OwnCost: cost})
+	rec := usage.Record{RouteID: side.id(), Operation: "generate_content", Time: start, Agent: call.Agent, Via: call.Via, Provider: p.ID, Host: p.Where(), Model: model, Requested: call.Model, ProviderAccount: accountOf(p),
+		Millis: call.Millis, Status: call.Status, Session: sessionOf(r.Header), OwnCost: cost}
+	canceledOn(&rec, call.Status, err)
+	appendUsage(r, rec)
 	if err != nil {
 		call.Error = err.Error()
 		s.record(call)

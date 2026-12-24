@@ -96,15 +96,16 @@ func (l *Library) subagentsLose(had map[string]bool) bool {
 // writes of them, as saved: a change to those skills alone leaves it as it
 // was. The skill groups are only the page's. Nil when it can't be told.
 func (l *Library) beyondSkills(scope map[string]bool) []byte {
-	c := *l
-	c.Applied, c.SkillGroups = nil, nil
-	c.Skills = nil
-	for _, s := range l.Skills {
+	// l itself, those taken out and put back: a copy would copy its lock
+	applied, groups, skills := l.Applied, l.SkillGroups, l.Skills
+	defer func() { l.Applied, l.SkillGroups, l.Skills = applied, groups, skills }()
+	l.Applied, l.SkillGroups, l.Skills = nil, nil, nil
+	for _, s := range skills {
 		if !inScope(scope, s.Name) {
-			c.Skills = append(c.Skills, s)
+			l.Skills = append(l.Skills, s)
 		}
 	}
-	b, err := json.Marshal(&c)
+	b, err := json.Marshal(l)
 	if err != nil {
 		return nil
 	}

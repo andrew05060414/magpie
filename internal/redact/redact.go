@@ -17,9 +17,7 @@
 package redact
 
 import (
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base32"
 	"encoding/json"
 	"html"
@@ -148,6 +146,8 @@ type Options struct {
 	// at, where set, is told where in the text each value apply masks,
 	// warns of or blocks is, with its hit (Places)
 	at func(start, end int, h Hit)
+	// keys makes the keys of this request's texts (keystate.go)
+	keys *textKeys
 }
 
 // covers says o masks what a rule of category cat finds: "" are the
@@ -535,11 +535,12 @@ func keyValue(v string) bool {
 // time.
 func keyAt(s string, a, b int) bool {
 	v := s[a:b]
-	if pathValue(v) || versionValue(v) || timestampValue(v) || mathValue(v) {
+	if pathValue(v) || versionValue(v) || timestampValue(v) || mathValue(v) || charClassValue(v) {
 		// where a key is kept: 私钥 ~/.ssh/id_ed25519, a release's
 		// version: token 是 0.15.0-rc1, a moment: 令牌是
 		// 2026-08-30T11:44:31, or a math expression: token 是 1.03773e-07
-		// (fieldvalue.go)
+		// (fieldvalue.go), or a regexp's character class: 令牌是
+		// A-Za-z0-9_-
 		return false
 	}
 	if keyValue(v) {
@@ -1000,9 +1001,16 @@ var b32 = base32.StdEncoding.WithPadding(base32.NoPadding)
 // value sent as written (Warn) is named by it in the record of what was
 // found, and a preview names each value by it.
 func tag(kind, v string) string {
-	h := hmac.New(sha256.New, key())
-	h.Write([]byte(kind + "\x00" + v))
-	return "{{" + kind + "_" + strings.ToLower(b32.EncodeToString(h.Sum(nil))[:8]) + "}}"
+	k := takeKeys()
+	defer giveKeys(k)
+	var name [8]byte
+	b32.Encode(name[:], k.tag(key(), kind, v)[:5])
+	for i, c := range name {
+		if 'A' <= c && c <= 'Z' {
+			name[i] = c + 'a' - 'A'
+		}
+	}
+	return "{{" + kind + "_" + string(name[:]) + "}}"
 }
 
 func placeholder(kind, v string) string {
@@ -1132,9 +1140,59 @@ type Hit struct {
 // remembers it.
 func Value(p string) (string, bool) {
 	mu.RLock()
-	defer mu.RUnlock()
 	v, ok := values[p]
-	return v, ok
+	mu.RUnlock()
+	if ok {
+		return v, true
+	}
+	warnedMu.Lock()
+	defer warnedMu.Unlock()
+	w, ok := warned[p]
+	return w.v, ok
+}
+
+// warned is what each value sent as written (Warn) was, by the placeholder
+// its record names it by, for Value alone: the Masking page marks such a
+// value where it stands in the request, as it marks one masked (Mahiro on
+// Discord: under Warn the page couldn't show where in the text a value
+// was found). Kept apart from values, so nothing that masks, puts back or
+// tells placeholders apart reads it; in memory only, as values are, and
+// never for a preview (#1977). Past maxWarned the half kept longest ago
+// is let go.
+var (
+	warnedMu    sync.Mutex
+	warned      = map[string]warnedValue{}
+	warnedClock uint64
+)
+
+type warnedValue struct {
+	v  string
+	at uint64
+}
+
+const maxWarned = 20_000
+
+func rememberWarned(p, v string) {
+	warnedMu.Lock()
+	defer warnedMu.Unlock()
+	warnedClock++
+	if w, ok := warned[p]; ok {
+		w.at = warnedClock
+		warned[p] = w
+		return
+	}
+	if len(warned) >= maxWarned {
+		ps := make([]string, 0, len(warned))
+		for q := range warned {
+			ps = append(ps, q)
+		}
+		sort.Slice(ps, func(i, j int) bool { return warned[ps[i]].at < warned[ps[j]].at })
+		for _, q := range ps[:len(ps)/2] {
+			delete(warned, q)
+		}
+	}
+	// a clone, as placeholder keeps: v is a cut of the request's text (#9996)
+	warned[p] = warnedValue{v: strings.Clone(v), at: warnedClock}
 }
 
 // Hint is as much of v as may be kept where v itself may not: its first
@@ -1343,6 +1401,8 @@ func wholeWord(s string, a, b int) bool {
 // Mask swaps what o covers in s for placeholders, and says how many.
 func Mask(s string, o Options) (string, int) {
 	o.sent = true
+	o.keys = takeKeys()
+	defer giveKeys(o.keys)
 	return mask(s, withModel(o, []string{s}), o.put(), false)
 }
 
@@ -1498,7 +1558,7 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool) 
 	// a document's or a collaboration page's link is an address, not a
 	// secret (doclink.go), after the other finders so that a value known
 	// from elsewhere is no placeholder in a link of it either
-	found = noDocLinks(s, noNumbers(s, noIDs(s, found)))
+	found = noCharClasses(s, noDocLinks(s, noNumbers(s, noIDs(s, found))))
 	if o.sent {
 		noteScores(raw, found) // what is masked for a vendor, not a preview
 	}
@@ -1509,9 +1569,7 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool) 
 // the text the finders read.
 func ruleSpans(s string, o Options) []span {
 	return memoRules(s, o, func() []span {
-		if len(s) >= ruleMemoMin {
-			ruleRuns.Add(1)
-		}
+		ruleRuns.Add(1)
 		var found []span
 		all := rules
 		if o.Secrets && len(o.Rules) > 0 {
@@ -1949,6 +2007,17 @@ func bareValue(s string, a, b int) bool {
 	return i >= 0 && strings.IndexByte(":[,", s[i]) >= 0 && (k == len(s) || strings.IndexByte(",}]", s[k]) >= 0)
 }
 
+// noCharClasses are found without a regexp's character class
+// (charClassValue), whichever finder took it: the rules after a secret's
+// name, the local model, or a value known from another text. What the
+// user chose (their words, their rules) and a rule pack's finds stay
+// theirs.
+func noCharClasses(s string, found []span) []span {
+	return slices.DeleteFunc(found, func(f span) bool {
+		return f.by != ByWord && !f.yours() && !f.plugin() && charClassValue(s[f.start:f.end])
+	})
+}
+
 // noNumbers is found without what is a piece of a decimal number of s:
 // digits right after the point of 5.13800138000, or right before the
 // point of 13800138000.5. A number is judged whole, and the fraction of
@@ -2260,6 +2329,10 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
 				h.Placeholder = tag(f.kind, v)
 			}
 			if o.Seen != nil {
+				if o.sent {
+					// a request's, not a preview's (Mask, MaskJSON)
+					rememberWarned(h.Placeholder, v)
+				}
 				o.Seen(h)
 			}
 			if o.at != nil {

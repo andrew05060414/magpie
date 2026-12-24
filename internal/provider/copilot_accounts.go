@@ -173,6 +173,7 @@ func moveAccountSettings(id string, moves map[string]string) error {
 			moved = moveKey(p.AccountWindowAmounts, from, to) || moved
 			moved = moveKey(p.AccountConcurrency, from, to) || moved
 			moved = moveKey(p.AccountWeights, from, to) || moved
+			moved = moveKey(p.AccountWeightTenths, from, to) || moved
 			moved = moveKey(p.AccountNames, from, to) || moved
 		}
 	}
@@ -230,10 +231,12 @@ func copilotLogins(cfg string) []copilotLoginApp {
 		}
 		app.User = l.User
 		// signed out by GitHub with the token it still has (copilot_lapsed.go)
-		if copilotLapsedOn(l.saved, app.Token) {
+		refused := copilotLapsedOn(l.saved, app.Token)
+		if refused {
 			l.Login.Lapsed = l.saved.Lapsed
 			copilotLapsedNote(l.User, true)
 		}
+		copilotOutNote(l.User, refused) // asked last while so (signin_lapsed.go)
 		out = append(out, copilotLoginApp{l.Login, app})
 	}
 	return out

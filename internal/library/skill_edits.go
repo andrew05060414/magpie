@@ -48,6 +48,21 @@ func (l *Library) takeEdits(targets []*Target, res *Result) {
 		}
 		l.blockedSkills[realDir(p)] = true
 	}
+	doneParts := scanParts()
+	defer func() { doneParts() }()
+	dropParts := func() {
+		doneParts()
+		doneParts = func() {}
+	}
+	workers := syncWorkersFn(l.bg)
+	if workers > 1 && len(l.Skills) > 1 {
+		runBounded(len(l.Skills), workers, func(i int) {
+			if name := l.Skills[i].Name; !l.skips(name) {
+				l.libHash(name)
+			}
+		})
+	}
+
 	for _, s := range l.Skills {
 		if l.skips(s.Name) {
 			continue
@@ -72,6 +87,7 @@ func (l *Library) takeEdits(targets []*Target, res *Result) {
 		if len(edits) == 0 {
 			continue
 		}
+		dropParts()
 		// the newest edit, unless the library changed after it
 		slices.SortStableFunc(edits, func(a, b skillEdit) int { return b.at.Compare(a.at) })
 		at, err := changedAt(lib)
@@ -197,6 +213,9 @@ func (l *Library) editedCopies(s *Skill, lib string, targets []*Target, given fu
 	// (a project's that can't be read is said by its sync, and failed
 	// hears of it all the same)
 	other := func(agent, p string) {
+		if fi, err := os.Lstat(p); err != nil || linkEntry(fi) {
+			return
+		}
 		if seen[realDir(p)] || !ours(p, s.Name) || linked(p) {
 			return
 		}

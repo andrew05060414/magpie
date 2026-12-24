@@ -537,6 +537,28 @@ func keyAllowed(r *http.Request, es []provider.Entry) []provider.Entry {
 // his listed alone). off is the list's own picks (ModelOff), nil for
 // none; a model they leave out stays out.
 func keyListed(r *http.Request, shown []provider.Entry, off func(string) bool) []provider.Entry {
+	return notesUntold(r, keyHeldListed(r, shown, off))
+}
+
+// notesUntold is shown without the user's notes on their routing groups
+// (provider.Entry.Note, each group's description in the lists) for a
+// caller the gateway is shared with (listTrimmed: a gateway key, or
+// another computer): the notes are the owner's own words, as the
+// provider labels it isn't told are (toldModels). shown is shared and
+// read only, so a list with a note is copied first.
+func notesUntold(r *http.Request, shown []provider.Entry) []provider.Entry {
+	if !listTrimmed(r) || !slices.ContainsFunc(shown, func(e provider.Entry) bool { return e.Note != "" }) {
+		return shown
+	}
+	shown = slices.Clone(shown)
+	for i := range shown {
+		shown[i].Note = ""
+	}
+	return shown
+}
+
+// keyHeldListed is keyListed with the notes as they are.
+func keyHeldListed(r *http.Request, shown []provider.Entry, off func(string) bool) []provider.Entry {
 	who, held := keyListHolds(r)
 	if !held && (!withGatewayKey(r) || !provider.GroupsBound()) {
 		return shown
@@ -757,8 +779,16 @@ func allowedKey(who access.Identity, p provider.Provider, model string) (provide
 // key may not use. A provider with no key and no account (a local ollama)
 // is itself.
 func (s *Server) onKeys(r *http.Request, p provider.Provider, model, asked string) ([]candidate, int, string) {
+	cs, _, code, msg := s.onKeysPlanned(r, p, model, asked)
+	return cs, code, msg
+}
+
+// onKeysPlanned is onKeys with the plan too, its order in step with the
+// candidates and what was left out on its left, a refusal's as well: an
+// account the request pins (pinTo) is looked for in both.
+func (s *Server) onKeysPlanned(r *http.Request, p provider.Provider, model, asked string) ([]candidate, planned, int, string) {
 	if p.Account == nil && p.Key == "" && len(p.BudgetsOn()) == 0 {
-		return []candidate{{p: p, model: model, rest: p.ID}}, 0, ""
+		return []candidate{{p: p, model: model, rest: p.ID}}, planned{}, 0, ""
 	}
 	q := p.Alone()
 	cs, pl := s.plan(q, model, provider.Chat)
@@ -767,21 +797,27 @@ func (s *Server) onKeys(r *http.Request, p provider.Provider, model, asked strin
 		// budget (#1410): refused as a chat or a drawing is
 		// (drawingAccounts), never sent on regardless
 		msg, _ := cappedError(asked, pl.left, time.Now())
-		return nil, http.StatusTooManyRequests, msg
+		return nil, pl, http.StatusTooManyRequests, msg
 	}
 	if len(cs) == 0 && slices.ContainsFunc(pl.left, func(w Weighed) bool { return w.Barred }) && !slices.ContainsFunc(pl.left, func(w Weighed) bool { return !w.Barred && !w.StandIn }) {
-		return nil, http.StatusForbidden, barredError(asked, pl.left)
+		return nil, pl, http.StatusForbidden, barredError(asked, pl.left)
 	}
 	if keyWho, held := accountHolds(r); held {
-		cs = slices.DeleteFunc(cs, func(c candidate) bool { return !accountAllowed(keyWho, c) })
+		// whether the key may use the model is the caller's to say, which
+		// may go to it through a group: here it is the accounts alone
+		models := map[string]bool{}
+		for _, c := range cs {
+			models[c.p.ID+"/"+c.model] = true
+		}
+		cs, pl, _ = allowedCandidates(keyWho, cs, pl, models)
 		if len(cs) == 0 {
-			return nil, http.StatusForbidden, keyAccountsError(keyWho, asked)
+			return nil, pl, http.StatusForbidden, keyAccountsError(keyWho, asked)
 		}
 	}
 	if len(cs) == 0 {
 		cs = []candidate{{p: p, model: model, rest: p.ID}}
 	}
-	return cs, 0, ""
+	return cs, pl, 0, ""
 }
 
 // keyModelError is what a request for a model its key may not use is told.

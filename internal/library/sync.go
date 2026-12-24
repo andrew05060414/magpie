@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -32,6 +33,9 @@ type Result struct {
 	// Gone are, for an update of skills, the ones their sources no longer
 	// have: removed there, not failed (skill_gone.go)
 	Gone []string `json:"gone,omitempty"`
+	// Warned are, for an update of skills, the ones not updated, or not
+	// added, for the warnings that would bring (skill_update_check.go)
+	Warned []HeldUpdate `json:"warned,omitempty"`
 	// Unimported are, for skills, servers or hooks brought in together,
 	// the ones that couldn't be (What is skill:<name>, mcp:<name> or
 	// hook:<key>)
@@ -184,7 +188,7 @@ func (l *Library) syncMCPOnly() *Result {
 			l.syncMCP(t, b, res)
 		}
 	}
-	l.syncProjects(res)
+	l.syncProjectsWith(res, all, true)
 	res.Backup = b.dir
 	if b.dir != "" {
 		pruneBackups()
@@ -270,7 +274,7 @@ func syncSteps(all, gone []*Target, b *backups, res *Result) []func(*Library) {
 			l.syncEnv(t, b, res)
 		}
 	})...)
-	return append(steps, func(l *Library) { l.syncProjects(res) }, func(l *Library) { l.writeSubagentFiles() })
+	return append(steps, func(l *Library) { l.syncProjectsWith(res, all, true) }, func(l *Library) { l.writeSubagentFiles() })
 }
 
 // skillSteps are a sync's steps for the skills: the agents', the gone
@@ -389,7 +393,13 @@ func Sync() (*Result, error) {
 			return err
 		}
 		if memo != nil && mu.held == heldAt+1 {
-			l.hashes, l.untouched = memo.hashes, memo.untouched
+			memo.cacheMu.Lock()
+			hashes := memo.hashes
+			memo.cacheMu.Unlock()
+			l.cacheMu.Lock()
+			l.hashes = hashes
+			l.cacheMu.Unlock()
+			l.untouched = memo.untouched
 		}
 		f(l)
 		if err := l.save(); err != nil {
@@ -775,6 +785,9 @@ type ServerView struct {
 	// set them up while a Remote magpie's router is in the Library: the
 	// router gives its copy of them (deadOwn), and its row says so
 	Dead []string `json:"dead,omitempty"`
+	// Past are the agents given it that reach it with no magpie between
+	// them: its tools' defaults aren't filled in for those (reachesItself)
+	Past []string `json:"past,omitempty"`
 }
 
 // SkillView is a library skill as the page shows it.
@@ -826,6 +839,9 @@ type SkillView struct {
 	// Back are the agents it was brought in from: Remove gives it back
 	// to them as they had it (Skill.Home)
 	Back []string `json:"back,omitempty"`
+	// Calls are skills of its repository it calls that the library
+	// doesn't have, or doesn't give the agents it goes to (skill_calls.go)
+	Calls []CallView `json:"calls,omitempty"`
 }
 
 // View is the Library page.
@@ -1181,6 +1197,10 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 	v.Agents = append(v.Agents, l.elsewhereViews(v.Agents)...)
 	of := problemsOf(problems)
 	bridged := slices.ContainsFunc(l.MCP, func(s *Server) bool { return s.Bridge != "" })
+	onHub := map[string]bool{}
+	for _, a := range v.Agents {
+		onHub[a.ID] = l.MCPHub && a.Hub == "on"
+	}
 	for _, s := range l.MCP {
 		// one on no agent yet has none, not null, for the page to look in
 		if s.Agents == nil {
@@ -1203,6 +1223,9 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 						sv.Problems = map[string]string{}
 					}
 					sv.Problems[t.Agent.ID] = err.Error()
+				}
+				if reachesItself(s, t, onHub[t.Agent.ID], sv.SignIn != nil && sv.SignIn.SignedIn) {
+					sv.Past = append(sv.Past, t.Agent.ID)
 				}
 			}
 		}
@@ -1307,8 +1330,10 @@ func (l *Library) skillView(s *Skill, targets []*Target, tr *tracer, of func(str
 		// says it came from (#4645)
 		sv.Origin = o.String()
 	}
-	if m, ok := readMeta(skillDir(s.Name)); ok {
+	if b, err := os.ReadFile(filepath.Join(skillDir(s.Name), "SKILL.md")); err == nil {
+		m := parseMeta(b)
 		sv.Description, sv.Manual, sv.FrontmatterError = m.Description, m.Manual, m.FrontmatterError
+		sv.Calls = l.callViews(s, b)
 	} else {
 		sv.Missing = true
 	}
@@ -1346,6 +1371,9 @@ func SaveServer(old string, s Server) (*Result, error) {
 			// the tools turned off stay, the editor not sending them
 			if s.DisabledTools == nil {
 				s.DisabledTools = l.MCP[i].DisabledTools
+			}
+			if s.ToolDefaults == nil {
+				s.ToolDefaults = l.MCP[i].ToolDefaults
 			}
 			// so do the accounts, which have calls of their own
 			if s.Accounts == nil && s.Account == "" {
