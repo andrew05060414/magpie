@@ -16,6 +16,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	"github.com/yetone/magpie/internal/skydive/record"
 	"github.com/yetone/magpie/internal/skydive/turn"
 )
 
@@ -32,9 +33,11 @@ type skydiveNotes struct {
 	by   string
 	text []byte
 	cut  bool
-	// typed is how many messages the user typed, and did how many
-	// commands the model gave, by kind
+	// typed is how many messages the user typed, said how many they said
+	// aloud and were written down, and did how many commands the model
+	// gave, by kind
 	typed int
+	said  int
 	did   map[string]int
 }
 
@@ -72,13 +75,17 @@ func (n *skydiveNotes) done() string {
 		}
 		return strings.Compare(a, b)
 	})
-	out := fmt.Sprintf("%d messages typed, %d commands", n.typed, all)
+	out := fmt.Sprintf("%d messages typed, ", n.typed)
+	if n.said > 0 {
+		out += fmt.Sprintf("%d said, ", n.said)
+	}
+	out += fmt.Sprintf("%d commands", all)
 	if len(kinds) > 8 {
 		kinds = append(kinds[:8], "more")
 	}
 	for i, k := range kinds {
 		if c := n.did[k]; c > 0 {
-			kinds[i] = strconv.Itoa(c) + " " + k
+			kinds[i] = strconv.Itoa(c) + " " + record.Word(k)
 		}
 	}
 	if all > 0 {
@@ -112,8 +119,14 @@ func (n *skydiveNotes) up(msg []byte) {
 	switch gjson.GetBytes(msg, "type").Str {
 	case "input.text.append":
 		n.mu.Lock()
-		n.typed++
-		n.sayLocked("typed: " + skydiveCut(gjson.GetBytes(msg, "text").String()))
+		how := "typed: "
+		if gjson.GetBytes(msg, "source").Str == turn.Spoken {
+			how = "said: "
+			n.said++
+		} else {
+			n.typed++
+		}
+		n.sayLocked(how + skydiveCut(gjson.GetBytes(msg, "text").String()))
 		n.mu.Unlock()
 	case "computer.command.results":
 		// one that was done needs no line of its own

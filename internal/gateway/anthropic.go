@@ -790,8 +790,7 @@ func thinkingOffWithLong(body []byte, keepLong bool) ([]byte, *heldLong) {
 		copy(members, oldMembers)
 		members[len(oldMembers)] = memberSpan{k0: ks, k1: ke, v0: vs, v1: ve}
 		end := len(b) - 1
-		seen := seenAfter(body, out, bodyEdit{at: end, old: len(body) - end, now: len(out) - end})
-		return out, &heldLong{n: len(out), valid: true, members: members, seen: seen}
+		return out, longAfter(body, out, members, bodyEdit{at: end, old: len(body) - end, now: len(out) - end})
 	}
 	return out, nil
 }
@@ -1438,17 +1437,9 @@ func hasSampling(body []byte) bool {
 // 5.5 does: "`temperature` is deprecated for this model." (and `top_p`,
 // `top_k`), or an upstream in OpenAI's words, as Copilot answers its Auto
 // pick: "Unsupported parameter: 'temperature' is not supported with this
-// model." (plugins#2053).
-var samplingDeprecated = lazyre.New("(?i)\\b(?:temperature|top_p|top_k)`?\\W+is (?:deprecated|not supported) (?:for|with) this model")
-
-// withoutSampling is body without temperature, top_p and top_k; false
-// when it has none of them.
-func withoutSampling(body []byte) ([]byte, bool) {
-	if !hasSampling(body) {
-		return nil, false
-	}
-	return withoutFields(body, "temperature", "top_p", "top_k"), true
-}
+// model." (plugins#2053). It captures the field and which of the two it
+// says (fixedRefused).
+var samplingDeprecated = lazyre.New("(?i)\\b(temperature|top_p|top_k)`?\\W+is (deprecated|not supported) (?:for|with) this model")
 
 // AdaptiveThinking is adaptiveOnly for agents told how to ask a model: a
 // Claude that takes thinking.type=adaptive and an effort, never a budget.
@@ -2394,7 +2385,8 @@ type aUsage struct {
 	// CacheUnknown: a plugin's usage saying its vendor gave no cache
 	// counts (magpie_cache_unknown), so the zero above is not a miss:
 	// Kiro caches but tells only credits, never tokens (zeewell on X).
-	// It is read, never told: anthropic() leaves it false.
+	// anthropic() leaves it false: only another magpie is told
+	// (usage_marks.go).
 	CacheUnknown bool `json:"magpie_cache_unknown,omitempty"`
 	// OutputTokensDetails says how many of the output tokens were
 	// thinking, as Copilot counts them on a message_delta: the reasoning
@@ -2422,8 +2414,8 @@ type aUsage struct {
 	// from a generation that already ran is told that generation's
 	// window as read, which Claude Code reads as how full its context
 	// is, while no model call ran for it (plugins#1917, #8773). Told,
-	// never booked (Usage.real). It is read, never told: anthropic()
-	// leaves it out.
+	// never booked (Usage.real). anthropic() leaves it out: only another
+	// magpie is told (usage_marks.go).
 	Estimated *aCounts `json:"magpie_estimated,omitempty"`
 	// Deferred: what a plugin or multi-call turn counted of earlier
 	// upstream calls the counts above leave out, as cUsage's
@@ -2532,7 +2524,9 @@ func (u aUsage) usage() Usage {
 			}
 			use := aUsage{InputTokens: it.InputTokens, OutputTokens: it.OutputTokens, CacheReadInputTokens: it.CacheReadInputTokens,
 				CacheCreationInputTokens: it.CacheCreationInputTokens, CacheCreation: it.CacheCreation}.usage()
-			a.calls = append(a.calls, advisorCall{served: it.Model, use: use})
+			// a copy: a stream's reader decodes an event where it lies
+			// (sniffOnce.decode), and this outlives it
+			a.calls = append(a.calls, advisorCall{served: strings.Clone(it.Model), use: use})
 		}
 		if len(a.calls) > 0 {
 			out.advised = a
@@ -2557,6 +2551,9 @@ func (u Usage) anthropic() aUsage {
 		out.ServerToolUse = &aServerToolUse{WebSearchRequests: u.searches}
 	}
 	out.Deferred = u.Deferred.aCounts()
+	if u.marked {
+		out.Estimated, out.CacheUnknown = u.Estimated.aCounts(), u.cacheUnknown
+	}
 	return out
 }
 
@@ -2629,8 +2626,9 @@ type anthropicEncoder struct {
 	// the open text block is such a line's
 	cite  citer
 	cited bool
-	// req is the client's request, whose estimated prompt message_start
-	// tells when the upstream counted none by then (startUsage)
+	// req is the client's request: whether message_start tells its
+	// estimated prompt when the upstream counted none by then (startUsage),
+	// and whether the counts say which are estimates (marked)
 	req *Request
 	// out is the buffer deltaOf writes each delta into, kept for the next
 	out []byte
@@ -2973,6 +2971,7 @@ func (e *anthropicEncoder) finish() {
 	e.cite.flush(e.sayCited)
 	e.close()
 	res := e.col.finish()
+	res.Usage.marked = e.req != nil && e.req.marked
 	stop, sequence := res.anthropicStop()
 	delta := map[string]any{"stop_reason": stop, "stop_sequence": sequence}
 	if len(res.SafeguardResults) > 0 {

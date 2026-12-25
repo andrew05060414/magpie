@@ -1725,6 +1725,10 @@ func withReasoningText(body []byte, required bool) (_ []byte, placed bool) {
 		!bodyHas(body, `_output"`) {
 		return body, false
 	}
+	talk, held := knownTalkIn(body, "input")
+	if held && !required && talk.textGiven() {
+		return body, false
+	}
 	var q map[string]json.RawMessage
 	if decodeJSONView(body, &q) != nil {
 		return body, false
@@ -1736,59 +1740,10 @@ func withReasoningText(body []byte, required bool) (_ []byte, placed bool) {
 	changed := false
 	kinds := make([]stepKind, len(items))
 	for i, raw := range items {
-		if !required {
-			// only a reasoning item can change, and kinds are read for a
-			// required step alone: its type is read first, so no message's
-			// texts are decoded (copied) only to be passed over. A type
-			// that isn't a string fails both decodes
-			var t struct {
-				Type string `json:"type"`
-			}
-			if decodePart(raw, &t, shareRaw) != nil || t.Type != "reasoning" {
-				continue
-			}
-		}
-		var it struct {
-			Type    string  `json:"type"`
-			Role    string  `json:"role"`
-			Summary []rText `json:"summary"`
-			Content []rText `json:"content"`
-			Enc     string  `json:"encrypted_content"`
-		}
-		if decodePart(raw, &it, shareRaw) != nil {
-			continue
-		}
-		kinds[i] = stepKindOf(it.Type, it.Role)
-		if it.Type != "reasoning" ||
-			slices.ContainsFunc(it.Content, func(c rText) bool { return c.Type == "reasoning_text" && c.Text != "" }) {
-			continue
-		}
-		// the offer stops at an item that rides a seal: it replays to the
-		// upstream that sealed it as it came (#1445), and a summary beside
-		// a seal is no text of the conversation's own
-		if !required && it.Enc != "" {
-			continue
-		}
-		var b strings.Builder
-		for _, s := range it.Summary {
-			b.WriteString(s.Text)
-		}
-		if b.Len() == 0 {
-			if !required {
-				// an item with no text to give goes as it came: no
-				// placeholder is put in for an upstream that reads what
-				// it is given without refusing its absence
-				continue
-			}
-			b.WriteString(noReasoning)
-		}
-		var m map[string]json.RawMessage
-		if decodeJSONView(raw, &m) != nil {
-			continue
-		}
-		m["content"], _ = json.Marshal([]map[string]string{{"type": "reasoning_text", "text": b.String()}})
-		if nb, err := marshalJSON(m); err == nil {
-			items[i], changed = nb, true
+		if nb, kind, given := withItemText(raw, required); given {
+			items[i], kinds[i], changed = nb, kind, true
+		} else {
+			kinds[i] = kind
 		}
 	}
 	if required {
@@ -1801,6 +1756,9 @@ func withReasoningText(body []byte, required bool) (_ []byte, placed bool) {
 		}
 	}
 	if !changed {
+		if held && !required {
+			talk.goneOver(&talk.known.texted, talk.first)
+		}
 		return body, false
 	}
 	q["input"], _ = marshalJSON(items)
@@ -1809,6 +1767,64 @@ func withReasoningText(body []byte, required bool) (_ []byte, placed bool) {
 		return body, false
 	}
 	return nb, placed
+}
+
+// withItemText is an item of an input with the text withReasoningText gives
+// it, when it gives it one, and, for a required step, what kind it is.
+func withItemText(raw json.RawMessage, required bool) (_ json.RawMessage, kind stepKind, given bool) {
+	if !required {
+		// only a reasoning item can change, and kinds are read for a
+		// required step alone: its type is read first, so no message's
+		// texts are decoded (copied) only to be passed over. A type
+		// that isn't a string fails both decodes
+		var t struct {
+			Type string `json:"type"`
+		}
+		if decodePart(raw, &t, shareRaw) != nil || t.Type != "reasoning" {
+			return nil, kind, false
+		}
+	}
+	var it struct {
+		Type    string  `json:"type"`
+		Role    string  `json:"role"`
+		Summary []rText `json:"summary"`
+		Content []rText `json:"content"`
+		Enc     string  `json:"encrypted_content"`
+	}
+	if decodePart(raw, &it, shareRaw) != nil {
+		return nil, kind, false
+	}
+	kind = stepKindOf(it.Type, it.Role)
+	if it.Type != "reasoning" ||
+		slices.ContainsFunc(it.Content, func(c rText) bool { return c.Type == "reasoning_text" && c.Text != "" }) {
+		return nil, kind, false
+	}
+	// the offer stops at an item that rides a seal: it replays to the
+	// upstream that sealed it as it came (#1445), and a summary beside
+	// a seal is no text of the conversation's own
+	if !required && it.Enc != "" {
+		return nil, kind, false
+	}
+	var b strings.Builder
+	for _, s := range it.Summary {
+		b.WriteString(s.Text)
+	}
+	if b.Len() == 0 {
+		if !required {
+			// an item with no text to give goes as it came: no
+			// placeholder is put in for an upstream that reads what
+			// it is given without refusing its absence
+			return nil, kind, false
+		}
+		b.WriteString(noReasoning)
+	}
+	var m map[string]json.RawMessage
+	if decodeJSONView(raw, &m) != nil {
+		return nil, kind, false
+	}
+	m["content"], _ = json.Marshal([]map[string]string{{"type": "reasoning_text", "text": b.String()}})
+	nb, err := marshalJSON(m)
+	return nb, kind, err == nil
 }
 
 // stepKind is what a Responses input item is to a step of the model's: its
@@ -2288,25 +2304,37 @@ type rUsage struct {
 	// MagpieDeferred: earlier calls of the turn, booked with this reply
 	// and told apart from input_tokens as billable usage that never counts
 	// toward context size (#9584)
-	MagpieDeferred *struct {
-		InputTokens      int `json:"input_tokens"`
-		OutputTokens     int `json:"output_tokens"`
-		CachedTokens     int `json:"cached_tokens"`
-		CacheWriteTokens int `json:"cache_write_tokens"`
-	} `json:"magpie_deferred,omitempty"`
+	MagpieDeferred *rCounts `json:"magpie_deferred,omitempty"`
+	// MagpieEstimated and MagpieCacheUnknown: as cUsage's. No plugin
+	// answers in Responses: another magpie says them (usage_marks.go)
+	MagpieEstimated    *rCounts `json:"magpie_estimated,omitempty"`
+	MagpieCacheUnknown bool     `json:"magpie_cache_unknown"`
+}
+
+// rCounts is cCounts in Responses' names.
+type rCounts struct {
+	InputTokens      int `json:"input_tokens"`
+	OutputTokens     int `json:"output_tokens"`
+	CachedTokens     int `json:"cached_tokens"`
+	CacheWriteTokens int `json:"cache_write_tokens"`
+}
+
+// usage is c as magpie counts, nil when it counts nothing.
+func (c *rCounts) usage() *Usage {
+	if c == nil {
+		return nil
+	}
+	return (&cCounts{PromptTokens: c.InputTokens, CompletionTokens: c.OutputTokens,
+		CachedTokens: c.CachedTokens, CacheWriteTokens: c.CacheWriteTokens}).usage()
 }
 
 // usage: input_tokens is the whole prompt, what was read from the cache and
 // what was written to it among it.
 func (u rUsage) usage() Usage {
 	d := u.InputTokensDetails
-	out := Usage{Input: max(u.InputTokens-d.CachedTokens-d.CacheWriteTokens, 0), Output: u.OutputTokens,
-		CacheRead: d.CachedTokens, CacheWrite: d.CacheWriteTokens, Reasoning: u.OutputTokensDetails.ReasoningTokens, Counted: quotaModel(u.Quota)}
-	if md := u.MagpieDeferred; md != nil && md.InputTokens+md.OutputTokens > 0 {
-		out.Deferred = &Usage{Input: max(md.InputTokens-md.CachedTokens-md.CacheWriteTokens, 0), Output: md.OutputTokens,
-			CacheRead: md.CachedTokens, CacheWrite: md.CacheWriteTokens}
-	}
-	return out
+	return Usage{Input: max(u.InputTokens-d.CachedTokens-d.CacheWriteTokens, 0), Output: u.OutputTokens,
+		CacheRead: d.CachedTokens, CacheWrite: d.CacheWriteTokens, Reasoning: u.OutputTokensDetails.ReasoningTokens, Counted: quotaModel(u.Quota),
+		Deferred: u.MagpieDeferred.usage(), Estimated: u.MagpieEstimated.usage(), cacheUnknown: u.MagpieCacheUnknown}
 }
 
 func (u Usage) responses() map[string]any {
@@ -2317,6 +2345,15 @@ func (u Usage) responses() map[string]any {
 	if d := u.Deferred; d != nil && d.prompt()+d.Output > 0 {
 		out["magpie_deferred"] = map[string]any{"input_tokens": d.prompt(), "output_tokens": d.Output,
 			"cached_tokens": d.CacheRead, "cache_write_tokens": d.CacheWrite}
+	}
+	if u.marked {
+		if e := u.Estimated.chatCounts(); e != nil {
+			out["magpie_estimated"] = &rCounts{InputTokens: e.PromptTokens, OutputTokens: e.CompletionTokens,
+				CachedTokens: e.CachedTokens, CacheWriteTokens: e.CacheWriteTokens}
+		}
+		if u.cacheUnknown {
+			out["magpie_cache_unknown"] = true
+		}
 	}
 	return out
 }
@@ -2938,6 +2975,7 @@ type responsesEncoder struct {
 	output []any
 	col    collector
 	named  map[string]nsTool // the request's namespaced tools
+	marked bool              // Request.marked
 	// call is the open function_call item's id and name, kept here: the
 	// collector's last part isn't it once a hidden thinking block (signed
 	// with no text, or redacted) has come after the call (#1786)
@@ -3373,6 +3411,7 @@ func (e *responsesEncoder) finish() {
 	}
 	e.closeItem()
 	status, typ := "completed", "response.completed"
+	res.Usage.marked = e.marked
 	extra := map[string]any{"usage": res.Usage.responses(), "incomplete_details": nil}
 	if res.Stop == "length" || res.Stop == "filter" {
 		status, typ = "incomplete", "response.incomplete"

@@ -1043,18 +1043,7 @@ func (a *Agent) takeOff(rec applied) (map[string]string, error) {
 			return before, err
 		}
 	}
-	// what each field was on before Connect
-	var was map[string]string
-	json.Unmarshal([]byte(unstashPeek(a.ID+".connect.was")), &was)
-	// connected while on a provider named magpie it had by hand: what it
-	// was on then is magpie's route, its thinking level read off it too
-	// (dsh's), not the agent's own to put back
-	for _, f := range a.Fields {
-		if w := was[f.Key]; w == magpieID || magpieValue(a, f, w, was) {
-			was = nil
-			break
-		}
-	}
+	was := a.wasOn()
 	back := map[string]bool{} // put back below, in one write (Field.Back)
 	for _, f := range a.Fields {
 		vals := a.Values()
@@ -1101,6 +1090,20 @@ func (a *Agent) takeOff(rec applied) (map[string]string, error) {
 		}
 	}
 	return before, nil
+}
+
+// wasOn is what each field was on before Connect, for Disconnect to put
+// back; nil when that isn't known. Connected while on a provider named
+// magpie it had by hand, what it was on then is magpie's route, its thinking
+// level read off it too (dsh's), not the agent's own to put back.
+func (a *Agent) wasOn() (was map[string]string) {
+	json.Unmarshal([]byte(unstashPeek(a.ID+".connect.was")), &was)
+	for _, f := range a.Fields {
+		if w := was[f.Key]; w == magpieID || magpieValue(a, f, w, was) {
+			return nil
+		}
+	}
+	return was
 }
 
 // Disconnect takes magpie out of the agent's config and puts back what the
@@ -1165,12 +1168,15 @@ func (a *Agent) Disconnect() (err error) {
 		// not done, and one made whole left the agent on magpie as it was:
 		// it is still connected, for the user to try again. Pi's row said
 		// it wasn't, and its next Disconnect took nothing out (setUp). A
-		// config that can't be read either doesn't say it is off.
+		// config that can't be read either doesn't say it is off, and one
+		// with a file left as an app wrote it meanwhile has the rest of
+		// magpie still in it.
 		if a.whole != nil && !said {
 			a.offSeen = true
 			on := a.Wired()
 			a.offSeen = false
-			if on || unreadable(a.Name, a.Path) != "" {
+			var left *edit.LeftError
+			if on || errors.As(err, &left) || unreadable(a.Name, a.Path) != "" {
 				a.forgetDisconnected()
 			}
 		}

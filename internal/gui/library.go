@@ -69,9 +69,9 @@ func subagentModels() []subagentModel {
 	out := []subagentModel{}
 	set := settings.Shared() // Model IDs as names, read once for the list
 	for _, e := range provider.CodexSubagentModels() {
-		m := subagentModel{ID: e.ID, Name: e.Shown(set), Note: e.Provider.Name, Group: e.Group != "", Efforts: e.Efforts, Icons: e.Icons, Context: e.Context}
+		m := subagentModel{ID: e.ID, Name: e.Shown(set), Note: e.Provider.Shown(), Group: e.Group != "", Efforts: e.Efforts, Icons: e.Icons, Context: e.Context}
 		if e.Provider != nil && !m.Group {
-			m.Provider, m.PName, m.Icon = e.Provider.ID, e.Provider.Name, e.Provider.Icon
+			m.Provider, m.PName, m.Icon = e.Provider.ID, e.Provider.Shown(), e.Provider.Icon
 		}
 		if a := e.Provider.Account; a != nil && a.User != "" {
 			m.Note = e.Provider.AccountShown(a.User)
@@ -127,11 +127,18 @@ func libraryRead(res *library.Result, glance bool) (libraryJSON, error) {
 	v, err := read(p)
 	if v != nil {
 		libraryPluginIcons(v.Servers)
+		if !glance { // the whole page is asked for right after one
+			askServerIcons(v)
+		}
 	}
 	home, _ := os.UserHomeDir()
 	return libraryJSON{View: v, Result: res, Home: home, Problems: p,
 		SubagentModels: subagentModels(), CodexSubagentModel: provider.CodexSubagentModel()}, err
 }
+
+// askServerIcons has the MCP servers' websites asked for the icons they
+// lack, behind the answer, which says whether any is; tests stand in for it.
+var askServerIcons = (*library.View).AskIcons
 
 func libraryPluginIcons(servers []library.ServerView) {
 	for i := range servers {
@@ -173,6 +180,7 @@ func mcpView(res *library.Result) (mcpJSON, error) {
 	v, err := library.ReadMCP(p)
 	if v != nil {
 		libraryPluginIcons(v.Servers)
+		askServerIcons(v)
 	}
 	return mcpJSON{Part: "mcp", MCP: v, Result: res, Problems: p}, err
 }
@@ -199,6 +207,12 @@ func skillsView(res *library.Result) (skillsJSON, error) {
 }
 
 func instructionsView(res *library.Result) (instructionsJSON, error) {
+	return instructionsViewOf(res, library.ReadInstructions)
+}
+
+// instructionsViewOf is instructionsView of what read tells: the page's
+// own, or the management API's.
+func instructionsViewOf(res *library.Result, read func() (*library.InstructionsView, error)) (instructionsJSON, error) {
 	lastProblems.Lock()
 	// an instruction change wrote only the instructions: the problems the
 	// last change had with servers and skills still stand
@@ -213,7 +227,7 @@ func instructionsView(res *library.Result) (instructionsJSON, error) {
 	}
 	lastProblems.p = p
 	lastProblems.Unlock()
-	iv, err := library.ReadInstructions()
+	iv, err := read()
 	return instructionsJSON{Part: "instructions", Instructions: iv, Result: res, Problems: p}, err
 }
 
@@ -506,9 +520,15 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		var in struct {
 			Lang  string
 			Items []library.TranslateItem
+			// Installed: they are the installed skills' (skillAbouts)
+			Installed bool
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 1<<20)).Decode(&in); err != nil {
 			fail(rw, err)
+			return
+		}
+		if in.Installed {
+			writeJSON(rw, skillAbouts(r.Context(), in.Lang, in.Items))
 			return
 		}
 		if translateOff() {
@@ -1576,7 +1596,7 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		case "skills/create":
 			res, err = library.CreateSkill(in.Name, in.Description, in.Agents)
 		case "skills/update":
-			res, err = library.UpdateSkillSeen(in.Name, in.Replace, in.Seen)
+			res, err = library.UpdateSkillSeenCtx(r.Context(), in.Name, in.Replace, in.Seen)
 			var gone *library.GoneError
 			var warned *library.WarnedError
 			if errors.As(err, &gone) {
@@ -1589,7 +1609,7 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		case "skills/remove-gone":
 			res, err = library.RemoveGoneSkillsHow(in.Names, !in.NoBackup)
 		case "skills/update-all":
-			res, err = library.UpdateSkills()
+			res, err = library.UpdateSkillsCtx(r.Context())
 		case "skills/update-some":
 			res, err = library.UpdateSomeSkillsAdding(in.Names, in.New)
 		case "skills/agents":
@@ -1657,7 +1677,7 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			res, err = library.SetSkillsWhere(in.How)
 		case "skills/auto-update":
 			// fetched again by themselves when changed there (skill_autoupdate.go)
-			res, err = library.SetAutoUpdateSkills(in.On)
+			res, err = library.SetAutoUpdateSkillsCtx(r.Context(), in.On)
 		case "skills/own-way":
 			// how an agent's own skill by a library skill's name is
 			// settled: keep, library or ask (#9872, skill_ownway.go)

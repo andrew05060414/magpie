@@ -181,6 +181,7 @@ var zhWords = sync.OnceValue(func() map[string]string {
 		"%d fewer models":                             "少了 %d 个模型",
 		"same as last time":                           "与上次相同，没有变化",
 		"%d models from its list":                     "它的列表中有 %d 个模型",
+		"%d of %d keys not read":                      "%d 个密钥没读到（共 %d 个）",
 		"%d for agents (↵ picks)":                     "%d 个给 Agent（↵ 选择）",
 		"no model list · %s · m asks again":           "没有模型列表 · %s · m 重新获取",
 		"nothing to test":                             "没有可测试的",
@@ -325,10 +326,16 @@ var zhWords = sync.OnceValue(func() map[string]string {
 		"%s was removed · u brings it back": "%s 已移除 · u 恢复",
 		"press u again to give %s back to magpie · history keeps your version": "再按一次 u，把 %s 恢复成 magpie 自动发现 · 历史记录里保留着你的版本",
 		"%s is magpie's auto-discovered group again":                           "%s 已恢复成 magpie 自动发现",
-		"%s routing changed": "%s 路由方式已修改",
-		"group":              "分组",
-		"decision model":     "决策模型",
-		"first model":        "第一个模型",
+		"%s routing changed":  "%s 路由方式已修改",
+		"group":               "分组",
+		"decision model":      "决策模型",
+		"image model":         "生图模型",
+		"video model":         "视频模型",
+		"embedding model":     "嵌入模型",
+		"rerank model":        "重排序模型",
+		"speech model":        "语音合成模型",
+		"transcription model": "语音识别模型",
+		"first model":         "第一个模型",
 		"magpie has no models yet · add a provider first": "magpie 还没有模型 · 请先添加供应商",
 		"add a model":                              "添加模型",
 		"every model magpie has is in it":          "magpie 的所有模型都已在其中",
@@ -541,6 +548,7 @@ var zhWords = sync.OnceValue(func() map[string]string {
 		"account name":                     "账号名称",
 		"display name":                     "显示名称",
 		"auto mode":                        "自动模式",
+		"action check":                     "操作检查",
 		"permission mode":                  "权限模式",
 		"flash model":                      "Flash 模型",
 		"flash-lite model":                 "Flash-Lite 模型",
@@ -577,7 +585,8 @@ intent="一个简单问题"（由分组的 classifier=<模型> 判断）· compa
 time=09:00-18:00（22:00-08:00 跨过午夜）· days=mon-fri · tz=Asia/Shanghai（不填则用这台电脑的时区）· folders=~/work/acme,~/oss · except-folders=~/old · at=<n> 指定它的位置
 when="effort is not off" · when="tokens < 20k" · when="agent is not codex" · when=subagent · when="message contains …" · when="system matches ^You are a title"
 use-effort=low|medium|high|xhigh|max：不管 Agent 要求什么，都以这个推理强度请求模型
-或 pause=<模型> time=… days=… agents=… folders=… except-folders=…：届时把该模型排除在分组之外，连回退也不用`,
+或 pause=<模型> time=… days=… agents=… folders=… except-folders=…：届时把该模型排除在分组之外，连回退也不用
+加 after=100m：它在这段时间（没写时间就是当天）用满这么多 token 后才排除（cache-reads：缓存读取也算）`,
 
 		// Hermes's side tasks (hermes_aux.go), as the GUI says them
 		"Vision":               "视觉",
