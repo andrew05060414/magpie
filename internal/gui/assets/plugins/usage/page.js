@@ -272,7 +272,35 @@ function usageReading(p, box) {
 // the allowances' whole read (loadQuotas, app.js)
 function quotaReading(p) {
   const b = $("#subscriptionUsage");
-  if (b) usageReading(p, b);
+  if (b) usageReading(p.asked ? quotasIn(p) : p, b);
+}
+// The accounts are read one after another (X-Magpie-Reading, asked again by
+// loadQuotas): a read the reader asked for is over once they are all in.
+async function quotasIn(p) {
+  await p;
+  while (quotasReading) await (quotasLoading || new Promise((r) => setTimeout(r, 100)));
+}
+const quotasAll = () => quotasIn(loadQuotas("all"));
+
+// Each account's allowance in a provider's editor (app.js) loads on its own
+// and fills the rows in, those not in use after the others: drawn as they
+// come, and not held for the loading bird, which has the bars left.
+const loginUsage = {}; // agent → { at, data: { user: quota }, loading }
+function loginUsageOf(agent) {
+  const u = (loginUsage[agent] ||= {});
+  if (!u.loading && !(Date.now() - (u.at || 0) < 60000)) {
+    u.loading = (async () => {
+      // one dropped on the way (signed out, signed in anew) is asked no more
+      for (let n = 0, more = true; more && n < 20 && loginUsage[agent] === u; n++) {
+        more = false;
+        try { u.data = await api("login/usage?agent=" + agent, undefined, (h) => more = h.get("X-Magpie-Reading")) || {}; } catch { u.data ||= {}; }
+        if (more) { redrawAccounts(agent); await new Promise((r) => setTimeout(r, 1500)); }
+      }
+      u.at = Date.now(); u.loading = null;
+      redrawAccounts(agent);
+    })();
+  }
+  return u.data;
 }
 
 // the period picker, in the page's head, for the Overview and Requests;
@@ -1539,7 +1567,7 @@ function renderUsage() {
       if (again) return;
       openRowMenu(b, [
         ...(countable(g.id) ? [{ name: "Count as an agent…", icon: COUNT_AS, run: () => pickCountAs(b, g) }] : []),
-        ...counted.map((c) => ({ name: t("Count {client} on its own", { client: c }), icon: OUT, run: () => countClientAs(c, "") })),
+        ...counted.map((c) => ({ name: t("Count {client} on its own", { client: c }), icon: COUNT_BACK, run: () => countClientAs(c, "") })),
         { name: "Hide from this list", icon: EYE_OFF, sep: countable(g.id) || counted.length > 0, run: () => hideUsageAgent(g.id, true) },
         ...(hidden.length ? [{ name: t("Show {n} Hidden", { n: hidden.length }), literal: true, icon: EYE, sep: true, run: (e) => openHidden(e, "usageAgentsHid", () => { usageHidOpen = true; renderUsage(); }) }] : []),
       ]);
@@ -1838,6 +1866,8 @@ function unpricedPick(b, models) {
 // client as an agent: one magpie doesn't know, not magpie's own (#1839)
 // nor the calls that named no client.
 const COUNT_AS = "M3 3v3.5A3.5 3.5 0 0 0 6.5 10H13M10 7l3 3-3 3";
+// the same arrow turned back: a client counted as itself again
+const COUNT_BACK = "M13 13V9.5A3.5 3.5 0 0 0 9.5 6H3M6 9 3 6l3-3";
 function countable(id) {
   return !!id && id !== "other" && !/^magpie/i.test(id) && !(state.clients || []).some((a) => a.id === id);
 }
@@ -3291,7 +3321,7 @@ const LED_WHY = {
 function ledContentBox(c) {
   const box = el("div", "cx");
   if (!c.found) {
-    const agents = new Intl.ListFormat(intlLang(), { type: "conjunction" }).format(c.readers || []);
+    const agents = listNames(c.readers || []);
     box.append(el("p", "cx-none", t(LED_WHY[c.why] || LED_WHY.read, { agents })));
     // its whole conversations are read, on the Sessions page
     if (c.why === "agent" && c.sessions) box.append(el("p", "cx-none", t("This agent's conversations are on the Sessions page")));
@@ -5190,6 +5220,41 @@ function sessCtxLine(s, shown) {
   return box;
 }
 
+// sessWorkLines adds what a session did to its details (cheez_ai on X): how
+// many requests it made, and its tool calls by tool, the most called first.
+// Asked of the server when the details are drawn, and again once the session
+// went on; what was answered before is drawn at once. A line with nothing
+// to say isn't shown: a session only the gateway saw has no tools, and
+// some agents' files don't say each request.
+const sessWorks = new Map(); // agent/id -> { at, w, wait }
+const SESS_TOOLS = 8; // named in the line; every one is in its title
+function sessWorkLines(d, s) {
+  const row = (label) => {
+    const l = el("div", "sess-line sess-work");
+    l.append(el("span", "k", label), el("span", "v"));
+    l.hidden = true;
+    d.append(l);
+    return (text, title) => { l.hidden = !text; l.lastChild.textContent = text; l.lastChild.title = title; };
+  };
+  const requests = row(t("Requests")), tools = row(t("Tool calls"));
+  const draw = (w) => {
+    requests(w.requests ? ledNum(w.requests) : "", "");
+    const all = (w.tools || []).map((x) => x.name + " " + ledNum(x.calls));
+    const more = all.length > SESS_TOOLS + 1 ? all.length - SESS_TOOLS : 0;
+    const named = more ? [...all.slice(0, SESS_TOOLS), t("+{n} more", { n: more })] : all;
+    tools(all.length ? ledNum(w.tool_calls) + " · " + named.join(", ") : "", more ? all.join(", ") : "");
+  };
+  const k = s.agent + "/" + s.id, via = (s.via || []).reduce((n, v) => n + v.calls, 0), at = s.last + "|" + via;
+  let got = sessWorks.get(k);
+  if (got?.w) draw(got.w);
+  if (got?.at !== at) {
+    const ask = got = { at, w: got?.w, wait: null };
+    ask.wait = api("sessions/work?" + new URLSearchParams({ agent: s.agent, id: s.id, via })).then((w) => { ask.w = w; }, () => { ask.at = ""; });
+    sessWorks.set(k, ask);
+  }
+  got.wait.then(() => { if (got.w) draw(got.w); });
+}
+
 // sessUsageDetail adds to a session's details what it spent by model, and
 // what the gateway sent its calls to, at what reasoning; line(label, value)
 // adds a line of the details
@@ -5211,6 +5276,7 @@ function sessUsageDetail(d, s, line) {
     d.append(m);
   }
   (s.via || []).forEach((v, i) => line(i ? "" : t("Routed"), viaText(v) + " · " + t("{n} tokens", { n: fmtN(v.tokens) }) + (v.credited ? " · " + ledCredits(v).textContent : "")));
+  sessWorkLines(d, s);
   // how full its context was, request by request
   if (s.via?.length && window.ctxSpark) {
     const l = el("div", "sess-line sess-ctx");
@@ -5307,7 +5373,52 @@ try {
 } catch {}
 let sessStats = null; // { from, to, days: [{ date, usage, active }], agents } for sessRange
 let sessModel = ""; // "" for every model
-let sessFolder = ""; // "" for every folder
+let sessFolder = ""; // "" for every folder; a folder's place (sessPlace)
+// the repository (host/owner/name) each folder seen is in: a session counts
+// under it, whichever clone or worktree of it it ran in (cheez_ai on X). The
+// range's stats say it of the folders in them (st.repos).
+const sessRepos = new Map();
+let sessReposOf = null; // the stats sessRepos has taken in
+const sessPlace = (x) => sessRepos.get(x.cwd) || x.cwd;
+const sessIsRepo = (v) => [...sessRepos.values()].includes(v);
+function takeSessRepos(st) {
+  if (st === sessReposOf) return;
+  sessReposOf = st;
+  for (const d of st.days) for (const x of [...d.usage, ...d.active]) if (!st.repos?.[x.cwd]) sessRepos.delete(x.cwd);
+  for (const [d, k] of Object.entries(st.repos || {})) sessRepos.set(d, k);
+  // the folder picked turned out to be in a repository, or another of its
+  // clones spells it another way
+  if (!sessFolder) return;
+  const low = sessFolder.toLowerCase();
+  sessFolder = sessRepos.get(sessFolder) || Object.values(st.repos || {}).find((k) => k.toLowerCase() === low) || sessFolder;
+}
+// sessPlaces is what each place is called and where it is. A repository goes
+// by its own name, with as much of its owner and host before it as tells it
+// from another of that name; where is its address and the folders of the
+// range that are of it, a line each. A folder goes by its last part.
+const SESS_DIRS = 6;
+function sessPlaces(st) {
+  const names = new Map(), dirs = new Map();
+  let left = [...new Set([...sessRepos.values(), ...(st.others || []).map((x) => x.repo)])];
+  for (let n = 1; left.length; n++) {
+    const tail = (k) => k.split("/").slice(-n).join("/");
+    const times = new Map();
+    for (const k of left) times.set(tail(k).toLowerCase(), (times.get(tail(k).toLowerCase()) || 0) + 1);
+    left = left.filter((k) => {
+      if (tail(k) !== k && times.get(tail(k).toLowerCase()) > 1) return true;
+      names.set(k, tail(k));
+      return false;
+    });
+  }
+  for (const [d, k] of Object.entries(st.repos || {})) dirs.set(k, [...(dirs.get(k) || []), d]);
+  return {
+    name: (v) => names.get(v) || baseName(v),
+    tip: (v) => {
+      const of = (dirs.get(v) || []).sort();
+      return [v, ...of.slice(0, SESS_DIRS), of.length > SESS_DIRS ? t("+{n} more", { n: of.length - SESS_DIRS }) : ""].filter(Boolean).join("\n");
+    },
+  };
+}
 // the sessions of the range summed up under the filters, by the server:
 // { count, median, p90, days, top: { tokens, cost, active } }, and the
 // query it answers
@@ -5463,7 +5574,7 @@ function readOnce(path, signal) {
 const sessOverview = (q, signal) => readOnce("sessions/overview?" + q, signal);
 
 // the overview's query: the range and the filters
-const sessOverQ = () => new URLSearchParams({ days: sessDays(), agent: sessAgent === "all" ? "" : sessAgent, model: sessModel, cwd: sessFolder }).toString();
+const sessOverQ = () => new URLSearchParams({ days: sessDays(), agent: sessAgent === "all" ? "" : sessAgent, model: sessModel, [sessIsRepo(sessFolder) ? "repo" : "cwd"]: sessFolder }).toString();
 // loadSessOverview reads the overview again when a filter changes, and draws
 // the page once it is in; one read at a time for a query
 function loadSessOverview() {
@@ -5694,14 +5805,14 @@ function sessIndexHero() {
     ctx.globalAlpha = 1;
     num.textContent = known ? String(Math.floor(shown * 100)) : "";
   }
-  // it runs until the page takes it away
-  const loop = (now) => {
-    if (!hero.isConnected) return;
-    paint(now);
-    requestAnimationFrame(loop);
-  };
-  if (!reduced) requestAnimationFrame(loop);
-  else requestAnimationFrame(() => paint(0));
+  // it runs while it is in sight
+  let raf = 0;
+  const loop = (now) => { paint(now); raf = requestAnimationFrame(loop); };
+  if (reduced) requestAnimationFrame(() => paint(0));
+  else onSight(hero, (on) => {
+    cancelAnimationFrame(raf);
+    if (on) raf = requestAnimationFrame(loop);
+  });
   return hero;
 }
 // hexA is a #rrggbb colour at an alpha
@@ -5786,8 +5897,10 @@ function renderSessions() {
   renderSessRange();
   const all = sessions?.sessions || [];
   const st = sessStats || { from: "", to: "", days: [], agents: {} };
-  const rows = st.days.flatMap((d) => d.usage.map((u) => ({ ...u, date: d.date })));
+  takeSessRepos(st);
+  const rows = st.days.flatMap((d) => d.usage.map((u) => ({ ...u, date: d.date, place: sessPlace(u) })));
   const acts = st.days.flatMap((d) => d.active.map((a) => ({ ...a, date: d.date })));
+  const places = sessPlaces(st);
 
   // the agent filter is a menu, as the model and folder ones beside it: a
   // strip of a segment per agent ran past the window with a dozen of them
@@ -5800,14 +5913,14 @@ function renderSessions() {
   // the model and folder filters offer what the range has, under the other filters
   const byAgent = (x) => sessAgent === "all" || (x.app || x.agent) === sessAgent;
   const byModel = (x) => !sessModel || x.model === sessModel;
-  const byFolder = (x) => !sessFolder || x.cwd === sessFolder;
+  const byFolder = (x) => !sessFolder || sessPlace(x) === sessFolder;
   const spent = (list, key) => {
     const m = new Map();
     for (const r of list) if (r[key]) m.set(r[key], (m.get(r[key]) || 0) + usageTokens(r));
     return [...m.entries()].sort((a, b) => b[1] - a[1]);
   };
   const models = spent(rows.filter((r) => byAgent(r) && byFolder(r)), "model").map(([v, n]) => ({ v, name: v, note: t("{n} tokens", { n: fmtN(n) }) }));
-  const folders = spent(rows.filter((r) => byAgent(r) && byModel(r)), "cwd").map(([v, n]) => ({ v, name: baseName(v), note: v + " · " + t("{n} tokens", { n: fmtN(n) }) }));
+  const folders = spent(rows.filter((r) => byAgent(r) && byModel(r)), "place").map(([v, n]) => ({ v, name: places.name(v), title: places.tip(v), note: v + " · " + t("{n} tokens", { n: fmtN(n) }) }));
   const agentSpent = new Map(spent(rows.filter((r) => byModel(r) && byFolder(r)), "agent"));
   const agentIcons = new Map(all.map((s) => [s.app || s.agent, s.icon]));
   const agentOpts = agents.map(([v, name]) => ({ v, name: name || v, note: agentSpent.has(v) ? t("{n} tokens", { n: fmtN(agentSpent.get(v)) }) : "", icon: agentIcons.get(v) || (state.agents || []).find((a) => a.id === v)?.icon || "generic" }))
@@ -5815,6 +5928,7 @@ function renderSessions() {
   sessPick($("#sessAgent"), "All agents", sessAgent === "all" ? "" : sessAgent, agentOpts, "Agent", (v) => { sessAgent = v || "all"; renderSessions(); });
   sessPick($("#sessModel"), "All models", sessModel, models, "Model", (v) => { sessModel = v; renderSessions(); });
   sessPick($("#sessFolder"), "All folders", sessFolder, folders, "Folder", (v) => { sessFolder = v; renderSessions(); });
+  if (sessFolder) $("#sessFolder").title = places.tip(sessFolder);
 
   // the list: the sessions at work in the range, under every filter. Which
   // ones were at work is the range's own answer (st.keys, the sessions
@@ -5825,7 +5939,7 @@ function renderSessions() {
   const inRange = st.keys ? new Set(st.keys) : null;
   const from = !inRange && sessDays() && st.from ? sessDate(st.from) : null;
   const q = sessQuery.trim().toLowerCase();
-  const list = sessConversations(all.filter((s) => byAgent(s) && (!sessFolder || s.cwd === sessFolder) &&
+  const list = sessConversations(all.filter((s) => byAgent(s) && byFolder(s) &&
     (!sessModel || s.models.some((m) => m.model === sessModel)) &&
     (inRange ? inRange.has(s.agent + ":" + s.id) : !from || new Date(s.last) >= from) &&
     (!q || [s.title, s.cwd, s.id, s.name, ...s.models.map((m) => m.model)].some((x) => (x || "").toLowerCase().includes(q)))));
@@ -5934,17 +6048,19 @@ function renderSessions() {
     tile(fmtN(tot.cache_read), t("cache read"), tot.cache_read && prompt ? t("hit rate {p}", { p: hitPct(tot.cache_read / prompt) }) : "", tipOf(tot.cache_read && hitTip(tot.cache_read, prompt), tot.cache_write ? t("{n} written", { n: fmtN(tot.cache_write) }) : ""));
     tile(active == null ? "—" : fmtDur(active), t("active"), active == null ? t("not kept by model") : t(days === 1 ? "on {n} day" : "on {n} days", { n: days }),
       t("The time the sessions were at work: the pauses between one message and the next, each under five minutes"), "dur");
-    // how many folders, and how much of it the first took
-    const byCwd = sessSums(used, "cwd");
-    const lead = byCwd[0], spentAll = byCwd.reduce((n, f) => n + f.n, 0);
-    tile(String(byCwd.length), t("projects"), !lead ? "" : byCwd.length > 1 && spentAll ? t("{p} in {name}", { p: Math.round(100 * lead.n / spentAll) + "%", name: baseName(lead.v) }) : baseName(lead.v), lead?.v || "");
+    // how many repositories, and folders in none, and how much of it the
+    // first took; this computer's, as every other tile
+    const byPlace = sessSums(used, "place");
+    const lead = byPlace[0], spentAll = byPlace.reduce((n, f) => n + f.n, 0);
+    tile(String(byPlace.length), t("projects"), !lead ? "" : byPlace.length > 1 && spentAll ? t("{p} in {name}", { p: Math.round(100 * lead.n / spentAll) + "%", name: places.name(lead.v) }) : places.name(lead.v), lead ? places.tip(lead.v) : "");
 
     const actsIn = sessModel ? null : acts.filter((a) => byAgent(a) && byFolder(a));
     renderSessChart(chart, st, used, ov, actsIn);
     grid.hidden = false;
     // the folders and models to pick from, as the pickers offer them
-    sessBars($("#sessProjects"), "Projects", sessSums(rows.filter((r) => byAgent(r) && byModel(r)), "cwd"), sessFolder, (v) => { sessFolder = v; renderSessions(); }, baseName);
-    sessBars($("#sessModels"), "Models", sessSums(rows.filter((r) => byAgent(r) && byFolder(r)), "model"), sessModel, (v) => { sessModel = v; renderSessions(); }, (v) => v, (r, v) => openRowMenu(r, [{ name: "Set price…", icon: PRICE_TAG, run: () => setModelPrice(v.slice(v.lastIndexOf("/") + 1)) }]));
+    const projects = sessProjects(rows.filter((r) => byAgent(r) && byModel(r)), (st.others || []).filter((x) => byAgent(x) && (!sessModel || x.model === sessModel.toLowerCase())));
+    sessBars($("#sessProjects"), "Projects", projects.items, sessFolder, (v) => { sessFolder = v; renderSessions(); }, { ...places, of: projects.all && "All computers" });
+    sessBars($("#sessModels"), "Models", sessSums(rows.filter((r) => byAgent(r) && byFolder(r)), "model"), sessModel, (v) => { sessModel = v; renderSessions(); }, { menu: (r, v) => openRowMenu(r, [{ name: "Set price…", icon: PRICE_TAG, run: () => setModelPrice(v.slice(v.lastIndexOf("/") + 1)) }]) });
     renderSessHours($("#sessHours"), actsIn);
     renderSessTop();
     renderSessShape();
@@ -5984,6 +6100,29 @@ function renderSessions() {
   }
   if (dirs) parts.push(dirs);
   $("#sessNote").textContent = parts.join(" · ");
+}
+
+// sessProjects is what each place took, this computer's rows (here) and what
+// the other computers spent in each repository (away): of one they had a
+// part in, the tip says each computer's; one only they had is away. all is
+// whether they had any.
+function sessProjects(here, away) {
+  const items = sessSums([...here, ...away.map((x) => ({ ...x, place: x.repo }))], "place");
+  if (!away.length) return { items, all: false };
+  const ours = new Map(sessSums(here, "place").map((x) => [x.v, x.n]));
+  const theirs = new Map();
+  for (const x of away) {
+    const m = theirs.get(x.repo) || new Map();
+    m.set(x.computer, (m.get(x.computer) || 0) + usageTokens(x));
+    theirs.set(x.repo, m);
+  }
+  for (const x of items) {
+    const m = theirs.get(x.v);
+    if (!m) continue;
+    x.away = !ours.has(x.v);
+    x.on = [...(x.away ? [] : [[t("This computer"), ours.get(x.v)]]), ...[...m].sort((a, b) => b[1] - a[1])];
+  }
+  return { items, all: true };
 }
 
 // sessSums adds up usage rows by one of their fields, the most tokens first
@@ -6028,9 +6167,9 @@ function sessWeekdays() {
   const loc = intlLang();
   return Array.from({ length: 7 }, (_, i) => new Date(2024, 0, 1 + i).toLocaleDateString(loc, { weekday: "short" }));
 }
-function sessCardHead(title) {
+function sessCardHead(title, of) {
   const h = el("div", "sess-card-head");
-  h.append(el("span", "label", t(title)));
+  h.append(el("span", "label", t(title) + (of ? " · " + t(of) : "")));
   return h;
 }
 function sessSegs(opts, cur, choose) {
@@ -6629,28 +6768,30 @@ function sessLineUp(box) {
   w.forEach((x, i) => box.style.setProperty("--sb" + i, Math.ceil(x) + "px"));
 }
 
-// sessBars is a card of folders or models as bars of the tokens each took;
-// a click shows that one alone, and a click on it again every one
+// sessBars is a card of projects or models as bars of the tokens each took;
+// a click shows that one alone, and a click on it again every one. A project
+// only the other computers had (away) has no sessions here to show.
 const SESS_BARS = 6;
-function sessBars(box, title, items, cur, choose, name, menu) {
+function sessBars(box, title, items, cur, choose, { name = (v) => v, tip = name, menu, of }) {
   box.replaceChildren();
-  box.append(sessCardHead(title));
+  box.append(sessCardHead(title, of));
   const body = el("div", "sess-bars");
   let shown = items.slice(0, SESS_BARS);
   const picked = cur && items.find((x) => x.v === cur);
   if (picked && !shown.includes(picked)) shown = [...shown.slice(0, SESS_BARS - 1), picked];
   const peak = Math.max(1, ...items.map((x) => x.n));
   for (const x of shown) {
-    const r = el("button", "sess-bar" + (x.v === cur ? " on" : ""));
-    r.type = "button";
-    r.title = [name(x.v) !== x.v ? x.v : "", x.v === cur ? t("Click again to show every one") : t("Click to show only this")].filter(Boolean).join("\n");
+    const r = el(x.away ? "div" : "button", "sess-bar" + (x.v === cur ? " on" : "") + (x.away ? " away" : ""));
+    if (!x.away) r.type = "button";
+    r.title = [name(x.v) !== tip(x.v) ? tip(x.v) : "", ...(x.on || []).map(([who, n]) => who + " · " + t("{n} tokens", { n: fmtN(n) })),
+      x.away ? "" : x.v === cur ? t("Click again to show every one") : t("Click to show only this")].filter(Boolean).join("\n");
     const track = el("span", "track");
     const fill = el("i");
     fill.style.width = Math.max(1.5, 100 * x.n / peak).toFixed(1) + "%";
     track.append(fill);
     const fc = x.cost ? fmtCost(x) : "";
     r.append(el("span", "n", name(x.v)), track, el("span", "v", fmtN(x.n)), el("span", "c", fc || ""));
-    r.onclick = () => choose(x.v === cur ? "" : x.v);
+    if (!x.away) r.onclick = () => choose(x.v === cur ? "" : x.v);
     // a model's bar: its price, on a right-click
     if (menu) r.oncontextmenu = (e) => { e.preventDefault(); menu(r, x.v); };
     body.append(r);
@@ -6865,7 +7006,7 @@ function refreshUsage(now = false) {
         // the reader asking reads the allowances afresh, a Claude account's by
         // running Claude Code's own /usage (the backend runs it at most once in 30s)
         let q = null;
-        if (want) { quotasAsked = performance.now(); q = loadQuotas("all"); }
+        if (want) { quotasAsked = performance.now(); q = quotasAll(); }
         else if (usage && performance.now() - quotasAsked > 60e3) { quotasAsked = performance.now(); loadQuotas(); }
         if (usage) {
           const p = period, v = usageVia, k = usageKey(), read = ++usageRead;
@@ -7331,6 +7472,130 @@ function quotaGapBands(g, lines, x0, x1, W, H, now, live, h) {
   for (const gp of gaps) gp.why = quotaGapWhy(gp, misses);
   g.prepend(...gaps.map((gp) => sv("rect", { x: ((gp.from - x0) / (x1 - x0)) * W, width: Math.max(0.5, ((gp.to - gp.from) / (x1 - x0)) * W), y: 0, height: H, class: "qc-gap" })));
   return gaps;
+}
+
+// A cycle that is over, picked in a card's curve (quotaCyclePicks): its
+// meters and its lines, all from what history kept. Only this page picks
+// one, so it lives here and not in app.js, which calls it as it draws.
+
+// lineLength: how long a recorded window runs, 0 when its readings don't say
+const lineLength = (l) => Math.max(...l.points.map((p) => p.reset != null && p.start != null ? p.reset - p.start : 0));
+// The longest recorded window owns the cycle picker (usually a week).
+// Shorter windows still draw, with their own reset breaks, in that range.
+function quotaPastCycles(lines, now) {
+  const longest = lines.reduce((a, b) => lineLength(b) > lineLength(a) ? b : a);
+  return { line: longest, cycles: quotaRecordedCycles(longest).filter((c, i, all) => i < all.length - 1 || c.end <= now).reverse() };
+}
+function quotaCycleHoldsOf(sub, picked) {
+  if (!sub.user || sub.from) return { windows: [], pending: false };
+  const key = usageAcctKey(sub) + "\0" + picked.id + "\0" + picked.end;
+  if (!quotaCycleHolds.has(key)) {
+    const entry = { windows: [], pending: true };
+    quotaCycleHolds.set(key, entry);
+    const args = new URLSearchParams({ provider: sub.provider, user: sub.user || "", from: new Date(picked.start).toISOString(), to: new Date(picked.end).toISOString() });
+    api("usage/quotas/history/holds?" + args).then((cards) => {
+      if (quotaCycleHolds.get(key) !== entry || !Array.isArray(cards)) return;
+      entry.windows = cards.flatMap((q) => q.windows || []);
+    }).catch(() => {}).finally(() => {
+      if (quotaCycleHolds.get(key) !== entry) return;
+      entry.pending = false;
+      if (quotaCyclePicks.get(usageAcctKey(sub)) === picked.id && quotaRange === "cycle") renderQuotas();
+    });
+  }
+  return quotaCycleHolds.get(key);
+}
+// lineName: the name history keeps a window's readings under, its pool's
+// with its own; a pool's row is named "Gemini · 5 hours" already
+// (poolWindows), its own name kept as window: looked for as "Gemini ·
+// Gemini · 5 hours", it said no reading in a cycle the curve drew
+// (tmr11235 on X)
+const lineName = (w) => w.pool ? w.pool + " · " + (w.window ?? w.name) : w.name;
+// spanless: a name without its words for a length: "Weekly" and "7 days" are
+// one window named two ways, "7 days · Opus" another
+const spanless = (name) => name.toLowerCase().replace(/\b\d+[ -]*(h|hr|hour|d|day|w|wk|week|month)s?\b|\b(hour|dai|week|month)ly\b|\b(hour|day|week|month|limit)\b/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+// quotaWindowsThen: the windows of a picked cycle, as the card would have
+// listed them then. Today's plan doesn't decide it: ChatGPT gone from Plus
+// to Pro lost its 5 hours from every cycle before, though their readings
+// are kept (Norethcy on X). So a recorded window the account no longer has
+// is listed in the cycles it was read in, in its place by length, and one
+// it has only since is left out of those before its first reading. A row
+// the user hid stays hidden, and a window the vendor only named anew is one
+// row, under its new name.
+function quotaWindowsThen(sub, lines, picked) {
+  const card = quotas?.find((q) => q.windows && q.provider === sub.provider && q.user === sub.user && q.from === sub.from) || sub;
+  const hid = hiddenRows(), pools = card.windows.filter(isPool).map((w) => w.pool);
+  const all = lines.map((l) => ({ ...l }));
+  // on the account's card and not in sub: hidden, or its models are off
+  for (const l of quotaLines(card)) if (!all.some((x) => x.name === l.name)) all.push({ ...l, away: true });
+  for (const h of quotaHistOf(sub)?.lines || []) {
+    if (!h.points?.length || all.some((x) => x.name === h.name)) continue;
+    const group = /^(.+) · \d+ \w+$/.exec(h.name)?.[1];
+    const pool = pools.find((p) => h.name.startsWith(p + " · ")) || (pools.length && group) || "";
+    const w = { name: pool ? h.name.slice(pool.length + 3) : h.name, pool };
+    all.push({ name: h.name, label: pool ? pool + " · " + winName(w) : winName(w), window: w, points: quotaPoints(h), gone: true,
+      away: [h.name, pool || group].some((g) => hid.has(windowHideKey(sub, g))) || card.windows.some((x) => x.modelsOff && lineName(x) === h.name) });
+  }
+  // the old name's readings end before the new one's begin
+  const byStart = [...all].sort((a, b) => a.points[0].at - b.points[0].at);
+  for (const l of byStart) {
+    const len = lineLength(l);
+    const old = byStart.find((o) => o !== l && o.gone && !o.renamed && len && o.points.at(-1).at < l.points[0].at
+      && Math.abs(lineLength(o) - len) < len / 10 && spanless(o.name) === spanless(l.name));
+    if (old) { old.renamed = true; l.before = [...(old.before || []), ...old.points]; }
+  }
+  const was = all.filter((l) => !l.renamed && !l.away && (l.before || l.points)[0].at < picked.end && (!l.gone || l.points.at(-1).at >= picked.start));
+  const lineFor = (w) => was.find((l) => !w.family && l.name === lineName(w));
+  const windows = sub.windows.filter((w) => lineFor(w) || !lines.some((l) => !w.family && l.name === lineName(w)));
+  for (const l of was) {
+    if (!l.gone) continue;
+    // without a limit today, it has its row still
+    const now = windows.findIndex((w) => !w.family && lineName(w) === l.name);
+    if (now >= 0) { windows[now] = l.window; continue; }
+    const beside = (w) => !w.family && (w.pool || "") === l.window.pool;
+    let i = windows.findIndex((w) => beside(w) && lineFor(w) && lineLength(lineFor(w)) > lineLength(l));
+    if (i < 0) i = windows.findLastIndex(beside) + 1 || windows.length;
+    windows.splice(i, 0, l.window);
+  }
+  return { windows, lines: [...new Set(windows.map(lineFor))].filter(Boolean) };
+}
+// One selection drives both the meters and the curve. A snapshot contains
+// only the fields history actually kept, never today's counts or holds.
+function quotaHistoryView(sub, lines = quotaLines(sub), now = Date.now()) {
+  if (quotaRange !== "cycle" || sub.error || !lines.length) return null;
+  const past = quotaPastCycles(lines, now);
+  const picked = past.cycles.find((c) => c.id === quotaCyclePicks.get(usageAcctKey(sub)));
+  if (!picked) return null;
+  const then = quotaWindowsThen(sub, lines, picked);
+  const shown = then.lines.map((l) => {
+    const owner = l.name === past.line.name, inside = (p) => p.at >= picked.start && p.at < picked.end;
+    const points = [...(l.before || []).filter(inside), ...(owner ? picked.points : l.points.filter(inside))];
+    const last = points.at(-1);
+    return { ...l, points, cycle: owner ? { start: picked.start, reset: picked.end } : last ? { start: last.start ?? points[0].at, reset: last.reset } : {} };
+  });
+  return { picked, shown, windows: then.windows };
+}
+function quotaHistoryCard(sub, { picked, shown, windows: then }) {
+  const estimates = quotaCycleHoldsOf(sub, picked);
+  const windows = familyWindows(then).map((w) => {
+    const line = shown.find((l) => l.name === lineName(w)), last = line?.points.at(-1);
+    const base = { name: w.name, pool: w.pool, historyMissing: !last };
+    if (!last) return base;
+    // the server reckons a past whole for an account's own windows only,
+    // and none for a window it no longer has
+    const est = w.pool || w.family ? null : estimates.windows.find((x) => x.name === w.name);
+    return { ...base, used: 100 - last.left, recordedAt: last.at,
+      ...(line.gone ? {} : { holds: est?.holds, holdsWhy: est?.holdsWhy, holdsPending: estimates.pending }),
+      resetsAt: new Date(Math.min(last.reset ?? picked.end, picked.end)).toISOString() };
+  });
+  const at = Math.max(...windows.filter((w) => !w.historyMissing).map((w) => w.recordedAt));
+  return { ...sub, windows, history: true, asOf: null, readAt: Number.isFinite(at) ? new Date(at).toISOString() : null };
+}
+function quotaCycleLength(c) {
+  let minutes = Math.max(1, Math.round((c.end - c.start) / 60e3));
+  const days = Math.floor(minutes / 1440); minutes %= 1440;
+  const hours = Math.floor(minutes / 60); minutes %= 60;
+  return [[days, "day"], [hours, "hour"], [minutes, "minute"]].filter(([n]) => n).map(([n, unit]) =>
+    new Intl.NumberFormat(intlLang(), { style: "unit", unit, unitDisplay: "short" }).format(n)).join(" ");
 }
 
 // curveHover: a curve's readings nearest the pointer, each line's with its

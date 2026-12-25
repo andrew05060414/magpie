@@ -153,8 +153,8 @@ type Settings struct {
 	// in percent (mirror960896 on X): 0 is magpie's own, else
 	// WallpaperShowMin to WallpaperShowMax. Set on the picture's route.
 	WallpaperShow int `json:"wallpaperShow,omitempty"`
-	// WallpaperDir is a local folder whose pictures magpie picks from at
-	// random each time it opens (chen on Discord). This computer's own
+	// WallpaperDir is a local folder whose pictures magpie picks from each
+	// time it opens, at random or in WallpaperOrder (chen on Discord). This computer's own
 	// (KeepOwn): another computer has its own folders. Set and cleared on
 	// appearance/wallpaper.
 	WallpaperDir string `json:"wallpaperDir,omitempty"`
@@ -162,6 +162,11 @@ type Settings struct {
 	// WallpaperDir, so the next open picks another when the folder has more
 	// than one picture. This computer's own (KeepOwn).
 	WallpaperFile string `json:"wallpaperFile,omitempty"`
+	// WallpaperOrder is how the next picture of WallpaperDir is picked:
+	// "" at random, WallpaperByName the one after the last by file name
+	// (chen on Discord). It goes with the folder (KeepOwn), set on
+	// appearance/folder.
+	WallpaperOrder string `json:"wallpaperOrder,omitempty"`
 	// WallpaperOff hides the saved background image without removing the
 	// picture or its folder source, so clicking the thumbnail toggles it
 	// back on and persists across updates (chen on Discord). This
@@ -222,10 +227,11 @@ type Settings struct {
 	// (Yi_timeL on X, who found them cluttered): "pace" its Pace number,
 	// "whole" the whole-window estimate, "cost" that estimate's API price,
 	// "resets" the card's row of resets ("↺ 2 resets · until …", and
-	// Claude's line pointing to claude.ai's), which Yi_timeL asked to hide
-	// too. That one goes wherever an allowance is shown (the Usage page,
-	// the tray panel, Providers' account meters, the TUI); Settings' Auto-use
-	// resets still lists them, and the expiry notice (ResetReminder) still
+	// Claude's line pointing to claude.ai's) and its Auto-use resets lines,
+	// which Yi_timeL asked to hide too. That one goes wherever an allowance
+	// is shown (the Usage page, the tray panel, Providers' account meters,
+	// the TUI) and changes nothing magpie does: Auto-use resets is still set
+	// in the provider's editor, and the expiry notice (ResetReminder) still
 	// comes. The reset time always stays. Empty, every one is shown.
 	CardHide []string `json:"cardHide,omitempty"`
 	// DayStart is the hour a day starts at in usage: 0 is midnight, and 1 to
@@ -1001,6 +1007,16 @@ type Settings struct {
 	// Library ask first (freefcw on X: "不要擅自发起请求"). A model or
 	// "off" picked is an answer of its own, and this is not asked for.
 	TranslateOK bool `json:"translateOK,omitempty"`
+	// TranslateSkills are the user's answers to translating the
+	// descriptions of the skills installed in the Library (GoldenLoaf12h
+	// on X), asked over their list, by the id of the provider they would
+	// go to: SkillsTranslated or SkillsAsWritten, and none for one not
+	// asked about (SkillsWereTranslated is none too). Such a skill can be
+	// the user's private one, so a yes is for the provider the question
+	// named and no other, and TranslateOK doesn't answer it, nor it
+	// TranslateOK. Translate says with which model, and its "off" is off
+	// for these too (gui.skillAbouts).
+	TranslateSkills map[string]string `json:"translateSkills,omitempty"`
 	// GroupDraft is the model Smart create and Smart edit draft a routing
 	// group with (YALLFM on X: a cheap Image recognition pick drafted
 	// them, with no way to ask a stronger one): a model's id
@@ -2001,12 +2017,20 @@ type SkydivePrefs struct {
 	// out since stays chosen: its sessions are refused, not opened on
 	// another's allowance.
 	Account string `json:"account,omitempty"`
+	// Language is the one the user speaks, by its ISO 639-1 code, told to
+	// the speech-to-text model when another model than ChatGPT's works the
+	// screen. "" leaves it to be heard.
+	Language string `json:"language,omitempty"`
 	// Speed is how the pointer and keys go: "" (balanced), "deliberate"
 	// or "fast".
 	Speed string `json:"speed,omitempty"`
 	// Display is the only display shown to the model, 0 for all of them. One
 	// that is no longer connected counts as the main one.
 	Display uint32 `json:"display,omitempty"`
+	// KnowsAll says the user knows that 0 is all of the displays: until
+	// v0.1.7336 it was the main one alone. Whoever turns Skydive on or
+	// chooses a display since does; the others are told once, in its window.
+	KnowsAll bool `json:"knowsAll,omitempty"`
 	// Instructions are the user's own, given to the model as a session
 	// starts.
 	Instructions string `json:"instructions,omitempty"`
@@ -2040,6 +2064,8 @@ func (p SkydivePrefs) Check() error {
 		return fmt.Errorf("%q isn't a Skydive model", p.Model)
 	case p.Speed != "" && p.Speed != "deliberate" && p.Speed != "fast":
 		return fmt.Errorf("%q isn't a Skydive speed", p.Speed)
+	case p.Language != "" && (len(p.Language) != 2 || strings.Trim(p.Language, "abcdefghijklmnopqrstuvwxyz") != ""):
+		return fmt.Errorf("%.40q isn't a language's code", p.Language)
 	case len(p.Account) > 200 || strings.ContainsFunc(p.Account, func(r rune) bool { return r <= ' ' || r > '~' }):
 		return fmt.Errorf("%.40q isn't an account's id", p.Account)
 	case len(p.Instructions) > SkydiveInstructionsMost:
@@ -2142,6 +2168,16 @@ func CheckModelPrice(key string, m ModelPrice) error {
 // AnyProvider begins a ModelPrices key that prices a model whichever
 // provider it came through, its id lower-cased after it.
 const AnyProvider = "*/"
+
+// TranslateSkills' answers for a provider: the installed skills'
+// descriptions may go to it to be translated, or not. SkillsWereTranslated
+// is a yes to a provider removed since (provider.Delete): what it
+// translated stays, and one added later under its id is asked about.
+const (
+	SkillsTranslated     = "yes"
+	SkillsAsWritten      = "no"
+	SkillsWereTranslated = "was"
+)
 
 // UpdateStable is UpdateChannel's Stable: a version a week, an urgent one
 // at once.
@@ -2506,6 +2542,9 @@ const (
 	WallpaperShowSelf = 16
 )
 
+// WallpaperByName is WallpaperOrder's file name order; "" is random.
+const WallpaperByName = "name"
+
 // WallpaperPath is the picture behind the window's pages, as it was
 // chosen, in magpie's folder.
 func WallpaperPath() string { return appdir.Join(Dir(), "wallpaper") }
@@ -2820,6 +2859,7 @@ func (s *Settings) KeepOwn(cur Settings) {
 	// this computer's switch
 	s.AgentTelemetryOff = cur.AgentTelemetryOff
 	s.WallpaperDir, s.WallpaperFile, s.WallpaperOff = cur.WallpaperDir, cur.WallpaperFile, cur.WallpaperOff
+	s.WallpaperOrder = cur.WallpaperOrder
 }
 
 // Wires is ModelWires with the provider's own id of each model the user
@@ -3503,6 +3543,9 @@ func SetSkydive(on bool) error {
 	if err != nil {
 		return err
 	}
+	if on && !s.Skydive {
+		s.SkydivePrefs.KnowsAll = true // its page has the choice right there
+	}
 	s.Skydive = on
 	return save(s, false)
 }
@@ -3879,6 +3922,11 @@ func saveOwn(s Settings, recording, reads bool) error {
 	if !slices.Contains(WhatsNewWhens, s.WhatsNew) {
 		return fmt.Errorf("the release notes open %q, %q or %q, not %q", WhatsNewOff, WhatsNewBefore, WhatsNewAfter, s.WhatsNew)
 	}
+	for id, said := range s.TranslateSkills {
+		if id == "" || said != SkillsTranslated && said != SkillsAsWritten && said != SkillsWereTranslated {
+			return fmt.Errorf("translateSkills says %q or %q of a provider's id, not %q of %q", SkillsTranslated, SkillsAsWritten, said, id)
+		}
+	}
 	if !slices.Contains(UpdateChannels, s.UpdateChannel) {
 		return fmt.Errorf("the update channel is %q, %q or empty (every version), not %q", UpdateStable, UpdateDaily, s.UpdateChannel)
 	}
@@ -4239,7 +4287,7 @@ func saveOwn(s Settings, recording, reads bool) error {
 		}
 		return err
 	}
-	if err := os.MkdirAll(Dir(), 0o755); err != nil {
+	if err := os.MkdirAll(Dir(), 0o700); err != nil {
 		return err
 	}
 	b, err := json.MarshalIndent(s, "", "  ")

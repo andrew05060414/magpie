@@ -126,6 +126,15 @@ type Model struct {
 	// UpstreamProviders) say it after the model (lcc580 on X). ByGroup
 	// for one of its routing groups (RoutingGroup).
 	By string `json:",omitempty"`
+	// Shown is Name as a list shows it, when that differs: with the name
+	// the user gave the subscription serving it in place of its vendor's
+	// (provider.Provider.Shown), told by another magpie of its own
+	// (magpie_label_shown), or in a list magpie hands Codex. ByShown is By
+	// so (magpie_by_shown). For lists alone: Codex writes a description,
+	// and magpie the models it adds to spawn_agent, into the prompt, and
+	// those say Name.
+	Shown   string `json:",omitempty"`
+	ByShown string `json:",omitempty"`
 	// Local, on a model of another magpie's list, is the logo of the
 	// server on a computer of that magpie's user that runs it there, as
 	// its list said (magpie_local): Ollama's, LM Studio's. "" for a
@@ -717,6 +726,10 @@ type loadedCatalog struct {
 	// images are the models, by bare id, most of the providers serving
 	// them say take images (a few mislabel a text model)
 	images map[string]bool
+	// mute are the models, by bare id, most of the providers serving them
+	// say take no text or give none, as a speech, transcription or image
+	// model does (Chats)
+	mute map[string]bool
 	// inputs are what the models take, by bare id, as most of the
 	// providers serving them list it: Gemini's audio, video and pdf beside
 	// text and images, with the audio and video its maker's lab file lists

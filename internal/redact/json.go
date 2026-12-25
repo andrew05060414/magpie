@@ -185,15 +185,22 @@ func hasScanMark(body []byte) bool {
 }
 
 func scan(body []byte) (signed, args, defs []string) {
+	signed, args, defs, _ = scanPast(body, partsPast{})
+	return signed, args, defs
+}
+
+// scanPast is scan, passing over the list elements at past, and whether it
+// read all of body: where it didn't, it has nothing of any of it.
+func scanPast(body []byte, past partsPast) (signed, args, defs []string, ok bool) {
 	if !hasScanMark(body) {
-		return nil, nil, nil
+		return nil, nil, nil, true
 	}
-	sc := byteScanner{in: body}
+	sc := byteScanner{in: body, past: past}
 	end, ok := sc.scanValue(sc.ws(0), "", 0)
 	if !ok || sc.ws(end) != len(body) {
-		return nil, nil, nil
+		return nil, nil, nil, false
 	}
-	return sc.signed, sc.args, sc.defs
+	return sc.signed, sc.args, sc.defs, true
 }
 
 type byteScanner struct {
@@ -202,6 +209,7 @@ type byteScanner struct {
 	signed []string
 	args   []string
 	defs   []string
+	past   partsPast // the list elements passed over, those ahead
 }
 
 type memberSpan struct {
@@ -271,8 +279,16 @@ func unquoteJSONString(raw []byte) (string, bool) {
 	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
 		return "", false
 	}
-	s := raw[1 : len(raw)-1]
-	buf := make([]byte, 0, len(s))
+	buf, ok := appendUnquoted(make([]byte, 0, len(raw)-2), raw[1:len(raw)-1])
+	if !ok || len(buf) == 0 {
+		return "", ok
+	}
+	return unsafe.String(unsafe.SliceData(buf), len(buf)), true
+}
+
+// appendUnquoted adds to buf what s, a string literal without its quotes,
+// says.
+func appendUnquoted(buf, s []byte) ([]byte, bool) {
 	for r := 0; r < len(s); {
 		start := r
 		r = plainTo(s, r)
@@ -286,7 +302,7 @@ func unquoteJSONString(raw []byte) (string, bool) {
 		case c == '\\':
 			r++
 			if r >= len(s) {
-				return "", false
+				return buf, false
 			}
 			switch s[r] {
 			case '"', '\\', '/':
@@ -310,7 +326,7 @@ func unquoteJSONString(raw []byte) (string, bool) {
 			case 'u':
 				rr := hex4(s[r-1:])
 				if rr < 0 {
-					return "", false
+					return buf, false
 				}
 				r += 5
 				if utf16.IsSurrogate(rr) {
@@ -323,10 +339,10 @@ func unquoteJSONString(raw []byte) (string, bool) {
 				}
 				buf = utf8.AppendRune(buf, rr)
 			default:
-				return "", false
+				return buf, false
 			}
 		case c == '"', c < ' ':
-			return "", false
+			return buf, false
 		default:
 			rr, size := utf8.DecodeRune(s[r:])
 			if rr == utf8.RuneError && size == 1 {
@@ -337,10 +353,7 @@ func unquoteJSONString(raw []byte) (string, bool) {
 			r += size
 		}
 	}
-	if len(buf) == 0 {
-		return "", true
-	}
-	return unsafe.String(unsafe.SliceData(buf), len(buf)), true
+	return buf, true
 }
 
 func validJSONStrBody(s []byte) bool {
@@ -634,7 +647,14 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 				case "role":
 					role = ""
 				}
-				v1, ok = s.skipValueFast(v0, depth+1)
+				ok = false
+				if depth == 0 {
+					// what is in it is walked below
+					v1, ok = s.past.valueEnd(v0)
+				}
+				if !ok {
+					v1, ok = s.skipValueFast(v0, depth+1)
+				}
 				if !ok {
 					return v0, false
 				}
@@ -737,7 +757,10 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 		}
 		for n := 0; ; n++ {
 			var ok bool
-			if i < len(s.in) && (s.in[i] == '{' || s.in[i] == '[') {
+			if end, known := s.past.over(i); known > 0 {
+				// known, with nothing of the scan's in them
+				i, n, ok = end, n+known-1, true
+			} else if i < len(s.in) && (s.in[i] == '{' || s.in[i] == '[') {
 				prev := s.pushIndex(n)
 				i, ok = s.scanValue(i, parentKey, depth+1)
 				s.path = s.path[:prev]
@@ -767,16 +790,21 @@ func (s *byteScanner) scanDefItems(arrStart int) {
 	if i < len(s.in) && s.in[i] == ']' {
 		return
 	}
+	past := s.past // the scan passes over them again
 	for n := 0; i < len(s.in); n++ {
-		if s.in[i] == '{' {
-			if typ := s.directType(i); defItems[typ] {
-				s.defs = append(s.defs, "input."+strconv.Itoa(n)+".tools")
+		if end, known := past.over(i); known > 0 {
+			i, n = end, n+known-1
+		} else {
+			if s.in[i] == '{' {
+				if typ := s.directType(i); defItems[typ] {
+					s.defs = append(s.defs, "input."+strconv.Itoa(n)+".tools")
+				}
 			}
-		}
-		var ok bool
-		i, ok = s.skipValue(i)
-		if !ok {
-			return
+			var ok bool
+			i, ok = s.skipValue(i)
+			if !ok {
+				return
+			}
 		}
 		i = s.ws(i)
 		if i < len(s.in) && s.in[i] == ',' {
@@ -1504,6 +1532,10 @@ type walkLog struct {
 	// again in place of unescaping each a second time
 	read  *[]string
 	texts []string
+	// past: the messages nothing was found in before, passed over; pass is
+	// told of what is found in the others
+	past partsPast
+	pass *cleanPass
 }
 
 type flagWalker struct {
@@ -1537,6 +1569,9 @@ func (w *flagWalker) ws(i int) int {
 }
 
 func (w *flagWalker) skip(i int) (int, bool) {
+	if end, ok := w.past.valueEnd(i); ok {
+		return end, true
+	}
 	sc := byteScanner{in: w.in}
 	return sc.skipValue(i)
 }
@@ -1544,6 +1579,9 @@ func (w *flagWalker) skip(i int) (int, bool) {
 func (w *flagWalker) value(i int, key string, flags uint8) (int, bool) {
 	if i >= len(w.in) {
 		return i, false
+	}
+	if end, known := w.past.over(i); known > 0 {
+		return end, true // the whole of a member: a list's are passed there
 	}
 	if w.ri.exact != nil && len(w.path) > 0 {
 		flags |= w.ri.exact[string(w.path)]
@@ -1601,18 +1639,22 @@ func (w *flagWalker) value(i int, key string, flags uint8) (int, bool) {
 			return i + 1, true
 		}
 		for n := 0; ; n++ {
-			prev := len(w.path)
-			if w.ri.exact != nil {
-				if prev > 0 {
-					w.path = append(w.path, '.')
+			if end, known := w.past.over(i); known > 0 {
+				i, n = end, n+known-1
+			} else {
+				prev := len(w.path)
+				if w.ri.exact != nil {
+					if prev > 0 {
+						w.path = append(w.path, '.')
+					}
+					w.path = strconv.AppendInt(w.path, int64(n), 10)
 				}
-				w.path = strconv.AppendInt(w.path, int64(n), 10)
-			}
-			var ok bool
-			i, ok = w.value(i, key, flags)
-			w.path = w.path[:prev]
-			if !ok {
-				return i, false
+				var ok bool
+				i, ok = w.value(i, key, flags)
+				w.path = w.path[:prev]
+				if !ok {
+					return i, false
+				}
 			}
 			i = w.ws(i)
 			if i < len(w.in) && w.in[i] == ',' {
@@ -1648,6 +1690,9 @@ func (w *flagWalker) value(i int, key string, flags uint8) (int, bool) {
 			// left it
 			e := &w.prior[0]
 			e.t = w.fn(flags, key, e.t)
+			if w.pass != nil {
+				w.pass.touch(i)
+			}
 			return end, true
 		}
 		var s string
@@ -1661,8 +1706,12 @@ func (w *flagWalker) value(i int, key string, flags uint8) (int, bool) {
 		if w.read != nil {
 			*w.read = append(*w.read, s)
 		}
-		if t := w.fn(flags, key, s); t != s && w.edits != nil {
+		t := w.fn(flags, key, s)
+		if t != s && w.edits != nil {
 			*w.edits = append(*w.edits, strEdit{i, end, t})
+		}
+		if w.pass != nil && (w.pass.found || t != s) {
+			w.pass.touch(i)
 		}
 		return end, true
 	default:
@@ -1883,8 +1932,32 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 	o.sent = true
 	o.keys = takeKeys()
 	defer giveKeys(o.keys)
-	signed, args, defs := scan(body)
+	if pass := cleanOf(body, &o); pass != nil {
+		if out, n, ok := maskJSON(body, o, pass); ok {
+			return out, n
+		}
+	}
+	out, n, _ := maskJSON(body, o, nil)
+	return out, n
+}
+
+// maskJSON is MaskJSON, passing over the messages pass knows nothing is in
+// and remembering those it finds nothing in (cleanmemo.go). It says no,
+// with nothing masked yet, where what it passes over may be masked by what
+// is in the rest; pass may be nil, and then it always masks.
+func maskJSON(body []byte, o Options, pass *cleanPass) ([]byte, int, bool) {
+	var past, plain partsPast
+	if pass != nil {
+		past, plain = pass.past, pass.plain
+	}
+	signed, args, defs, whole := scanPast(body, plain)
 	ri := buildRootIndex(signed, args, defs)
+	if pass != nil {
+		if !whole || !pass.asScanned(&ri) {
+			return nil, 0, false
+		}
+		o.touched = &pass.found
+	}
 	masked := func(flags uint8, key, s string) bool {
 		return !keepFlags(flags, key, s) && flags&flagSigned == 0
 	}
@@ -1904,12 +1977,19 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 	if o.Model != nil || len(o.ExtraModels) > 0 {
 		// the model is asked once, for all of the request's texts
 		var texts []string
-		if ok := walkFlags(body, &ri, 0, flagSigned|flagDefs, walkLog{read: &read}, func(flags uint8, key, s string) string {
+		if ok := walkFlags(body, &ri, 0, flagSigned|flagDefs, walkLog{read: &read, past: past}, func(flags uint8, key, s string) string {
 			if masked(flags, key, s) && flags&flagDefs == 0 {
 				texts = append(texts, s)
 			}
 			return s
 		}); ok {
+			if pass != nil && o.Personal && o.NamesByModel && len(declaredChineseNames(texts)) > 0 {
+				// a name one of them declares is masked in all of them
+				if len(past.runs) > 0 {
+					return nil, 0, false
+				}
+				pass = nil
+			}
 			o = withModel(o, texts)
 		} else {
 			read = nil
@@ -1925,11 +2005,12 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 	// the definitions after the rest, so a value the model found in what
 	// is said is masked in them too, as known
 	var edits, defEdits []strEdit
-	ok := walkFlags(body, &ri, 0, flagSigned|flagDefs, walkLog{edits: &edits, texts: read}, func(flags uint8, key, s string) string {
+	ok := walkFlags(body, &ri, 0, flagSigned|flagDefs, walkLog{edits: &edits, texts: read, past: past, pass: pass}, func(flags uint8, key, s string) string {
 		if dataURL(s) || flags&flagSigned != 0 {
 			return s
 		}
 		if o.Secrets && flags&flagArgs != 0 && namedSecret(key, s) {
+			o.touch()
 			if o.allows("SECRET", s) {
 				return s
 			}
@@ -1965,7 +2046,7 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 		return t
 	})
 	if ok && len(defs) > 0 {
-		ok = walkFlags(body, &ri, flagDefs, flagSigned, walkLog{prior: edits, edits: &defEdits}, func(flags uint8, key, s string) string {
+		ok = walkFlags(body, &ri, flagDefs, flagSigned, walkLog{prior: edits, edits: &defEdits, past: past, pass: pass}, func(flags uint8, key, s string) string {
 			if !masked(flags, key, s) || flags&flagDefs == 0 {
 				return s
 			}
@@ -1976,11 +2057,14 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 	}
 	if !ok {
 		t, n := Mask(string(body), o)
-		return []byte(t), n
+		return []byte(t), n, true
+	}
+	if pass != nil && !o.unread() {
+		pass.keep(signed)
 	}
 	edits = append(edits, defEdits...)
 	if len(signed) == 0 {
-		return withEdits(body, edits), total
+		return withEdits(body, edits), total, true
 	}
 	var remask *remasker
 	if len(seen) > 0 {
@@ -1988,7 +2072,7 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 	}
 	curKey := key()
 	signedEdits := edits[len(edits):]
-	if walkFlags(body, &ri, flagSigned, 0, walkLog{edits: &signedEdits}, func(flags uint8, key, s string) string {
+	if walkFlags(body, &ri, flagSigned, 0, walkLog{edits: &signedEdits, past: plain}, func(flags uint8, key, s string) string {
 		if keepFlags(flags, key, s) || flags&flagSigned == 0 {
 			return s
 		}
@@ -1998,7 +2082,7 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 	}) {
 		edits = append(edits, signedEdits...)
 	}
-	return withEdits(body, edits), total
+	return withEdits(body, edits), total, true
 }
 
 // maskSigned is s, a text of a turn the vendor signed, with each value
@@ -2226,22 +2310,22 @@ func typeOf(data []byte) string {
 }
 
 // RestoreJSON puts the values back in a response body.
-func RestoreJSON(body []byte) []byte { return restoreJSON(body, nil, nil) }
+func RestoreJSON(body []byte) []byte { return restoreJSON(nil, body, nil, nil) }
 
-// restoreJSON is RestoreJSON, counting in put and unresolved as restore
-// does.
-func restoreJSON(body []byte, put map[string]int, unresolved *int) []byte {
+// restoreJSON is RestoreJSON, with g, put and unresolved as restore has
+// them.
+func restoreJSON(g *given, body []byte, put map[string]int, unresolved *int) []byte {
 	// an answer with no "{{" has no placeholder to count, so it is never
 	// walked for the count alone
-	if !heldIn(body) && !hasShapes(body) && (unresolved == nil || !bytes.Contains(body, []byte("{{"))) {
+	if !heldIn(g, body) && !hasShapes(viewOf(body)) && (unresolved == nil || !bytes.Contains(body, []byte("{{"))) {
 		return body
 	}
 	typ := typeOf(body)
 	out, ok := walk(body, func(path, key, s string) string {
-		return restore(s, asJSON(key, typ), put, unresolved)
+		return restore(g, s, asJSON(key, typ), put, unresolved)
 	})
 	if !ok {
-		return []byte(restore(string(body), false, put, unresolved))
+		return []byte(restore(g, string(body), false, put, unresolved))
 	}
 	return out
 }
@@ -2251,7 +2335,7 @@ func restoreJSON(body []byte, put map[string]int, unresolved *int) []byte {
 // case, with its braces or without. Looked for "{{" alone, a whole reply
 // whose model wrote PERSON_kb32hzkg or {PERSON_kb32hzkg} kept it, while a
 // stream had it put back.
-func heldIn(b []byte) bool {
+func heldIn(g *given, b []byte) bool {
 	mu.RLock()
 	defer mu.RUnlock()
 	if len(values) == 0 {
@@ -2263,6 +2347,9 @@ func heldIn(b []byte) bool {
 			return false
 		}
 		i += j + 1
+		if g.miscopiedHeld(b, i) {
+			return true
+		}
 		z := i + 8
 		if z > len(b) || z < len(b) && isWordByte(b[z]) || !lettersDigits(b[i:z]) {
 			continue
@@ -2278,7 +2365,7 @@ func heldIn(b []byte) bool {
 			}
 		}
 		// as a model read it off an image: a 1 for an l (lookalike)
-		if lookHeld(b, i) {
+		if g.lookHeld(b, i) {
 			return true
 		}
 	}

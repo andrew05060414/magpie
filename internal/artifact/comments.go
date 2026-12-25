@@ -68,10 +68,13 @@ type Comment struct {
 	ID     string `json:"id"`
 	Author string `json:"author"`
 	// Agent, for a comment an agent wrote: who (claude, codex, …)
-	Agent  string     `json:"agent,omitempty"`
-	Text   string     `json:"text"`
-	At     time.Time  `json:"at"`
-	Edited *time.Time `json:"edited,omitempty"`
+	Agent string `json:"agent,omitempty"`
+	// Visitor, for one written on the artifact's link: the name its writer
+	// typed there, which proves nothing (visitors.go)
+	Visitor string     `json:"visitor,omitempty"`
+	Text    string     `json:"text"`
+	At      time.Time  `json:"at"`
+	Edited  *time.Time `json:"edited,omitempty"`
 	// Images are comment-image IDs stored under <artifact>/comment-images/
 	Images []string `json:"images,omitempty"`
 	// Sent: the comment was sent to an agent
@@ -123,6 +126,9 @@ type Thread struct {
 	Resolved bool      `json:"resolved,omitempty"`
 	Comments []Comment `json:"comments"`
 	Run      *Run      `json:"run,omitempty"`
+	// Link is the shared link the thread was started on, by its id; ""
+	// for one of the viewer's own
+	Link string `json:"link,omitempty"`
 }
 
 // ListedThread is a thread as the viewer's list has it, for the version
@@ -134,6 +140,10 @@ type ListedThread struct {
 	// newest when that one is unknown or gone
 	Here bool `json:"here"`
 	Home int  `json:"home"`
+	// OnLink is whether the link a visitor's thread is on is still up
+	OnLink bool `json:"onLink,omitempty"`
+	// Draft is what an agent made of a visitor's thread, until it is used
+	Draft *Draft `json:"draft,omitempty"`
 }
 
 // ListThreads is ts as the viewer lists them on version n of a. A
@@ -311,8 +321,25 @@ func ShellTokenOK(id, t string) bool {
 
 func commentsPath(id string) string { return filepath.Join(folder(id), commentsName) }
 
-// readThreads is the artifact's threads; none when it has no file yet.
+// readThreads is the artifact's threads, a run whose magpie is gone ended;
+// none when it has no file yet.
 func readThreads(id string) ([]Thread, error) {
+	ts, gone, err := sure(func() ([]Thread, error) { return savedThreads(id) }, func(ts []Thread) (gone map[string]string) {
+		for _, t := range ts {
+			gone = t.Run.left(gone, id, t.ID)
+		}
+		return gone
+	})
+	for i, t := range ts {
+		if _, ok := gone[t.ID]; ok {
+			ts[i].Run = t.Run.quit()
+		}
+	}
+	return ts, err
+}
+
+// savedThreads is the threads as their file has them.
+func savedThreads(id string) ([]Thread, error) {
 	if !ValidID(id) {
 		return nil, ErrNotFound
 	}
@@ -332,11 +359,6 @@ func readThreads(id string) ([]Thread, error) {
 	if err := json.Unmarshal(b, &f); err != nil {
 		// unknown, not empty: a write over it would lose every thread
 		return nil, fmt.Errorf("%s: %w", commentsPath(id), err)
-	}
-	for i, t := range f.Threads {
-		if r := t.Run; r.lost(id, t.ID) {
-			f.Threads[i].Run = &Run{Agent: r.Agent, State: "failed", Error: QuitEarly, At: r.At}
-		}
 	}
 	return f.Threads, nil
 }

@@ -762,7 +762,16 @@ func codexFetchSaved(ctx context.Context) {
 		codexSavedAsked.m[strings.ToLower(d.user)] = now
 	}
 	codexSavedAsked.Unlock()
-	for _, d := range ask {
+	for i, d := range ask {
+		if !spaceAsk(ctx, len(ask)) {
+			// out of time: those not asked are at the next fetch
+			codexSavedAsked.Lock()
+			for _, d := range ask[i:] {
+				delete(codexSavedAsked.m, strings.ToLower(d.user))
+			}
+			codexSavedAsked.Unlock()
+			return
+		}
 		user := d.user
 		sign := codexSign(func(ctx context.Context) (string, string, error) { return savedLoginToken(ctx, "codex", user) })
 		// through the account's own proxy, if it has one
@@ -1209,6 +1218,7 @@ func codexListedIf(shown []Entry, find func(id string) (Group, []Member, bool), 
 	// named among all shown: the account's own, which the backend lists,
 	// are in Codex's picker beside these
 	labels := LabelsFor("codex", shown)
+	vendors := VendorLabels("codex", shown, labels)
 	seen := described()
 	s := settings.Load().ForAgent("codex")
 	if find == nil {
@@ -1228,7 +1238,10 @@ func codexListedIf(shown []Entry, find func(id string) (Group, []Member, bool), 
 		// with the kinds its source lists, audio among them, which
 		// codexcat says to a Codex that knows the word (codexcat.inputKinds)
 		inputs, _ := e.Modalities()
-		m := catalog.Model{ID: e.ID, Name: labels[i], Efforts: CodexEfforts(e), Images: e.Images || seen, InputModalities: inputs, Context: e.Context, AgentsV1: e.AgentsV1, AgentsV2: e.AgentsV2, Codex: e.Codex, Apart: apart[i], Note: e.Note, LevelsNamed: e.LevelsNamed}
+		m := catalog.Model{ID: e.ID, Name: vendors[i], Efforts: CodexEfforts(e), Images: e.Images || seen, InputModalities: inputs, Context: e.Context, AgentsV1: e.AgentsV1, AgentsV2: e.AgentsV2, Codex: e.Codex, Apart: apart[i], Note: e.Note, LevelsNamed: e.LevelsNamed}
+		if labels[i] != vendors[i] {
+			m.Shown = labels[i]
+		}
 		if e.Group != "" {
 			// the group's members, as the ids they are served under here:
 			// codexcat gives the group its members' instructions when they

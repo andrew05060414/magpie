@@ -69,7 +69,7 @@ func TestSignedPasswordMasked(t *testing.T) {
 		"https://x.dev/?token=$k9!mPq2v1&$top=100":        "$k9!mPq2v1",
 		"grant=pw&client_secret=%24k9%23mPq2v1&scope=ab2": "%24k9%23mPq2v1",
 		"password=$k9&x2=mPq2v1":                          "$k9&x2=mPq2v1",
-		"password: `$k9#mPq2v1` 改了":                       "", // a ` is no quote of a value's, as before
+		"password: `$k9#mPq2v1` 改了":                       "$k9#mPq2v1", // as code: mdvalue_test.go
 	} {
 		got := strings.Join(markedIn(in), "|")
 		if got != want {
@@ -268,9 +268,13 @@ func TestSignedPasswordRoundTrip(t *testing.T) {
 // of labels or of signs is read through a few times at most, and not again
 // from each of them. token={token={… of 1 MB took 45s when each looked for
 // the end of its line over the whole of the rest; read once it takes some
-// hundredths of a second.
+// hundredths of a second. Under -race that is some fifty times slower, and
+// 2 MB took 18 to 21 of the 20 seconds (#11324), so 512 KB is read there.
 func TestSignedPasswordLongInput(t *testing.T) {
-	const size = 1 << 21
+	size := 1 << 21
+	if raceOn {
+		size = 1 << 19
+	}
 	fields := func(v string) string { return rep("token="+rep(v, 500)+" ", size) }
 	for name, s := range map[string]string{
 		"token={ in one run":   rep("token={", size),
