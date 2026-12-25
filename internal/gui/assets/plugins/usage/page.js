@@ -2118,7 +2118,9 @@ function usageBoundTo(q) {
 // that one hidden, they go with it; with no card of its own, one is made
 // for it where the first of them was (made: its Hide hides theirs)
 function boundCards(list, all) {
-  if (!list.some(usageBoundTo)) return remoteGroups(list);
+  // a remote's untold routing groups' card is named by magpie, in English
+  list = list.map((q) => /\/~groups$/.test(q.provider) ? { ...q, name: t("Routing groups") + " · " + q.from } : q);
+  if (!list.some(usageBoundTo)) return list;
   const by = new Map();
   for (const q of list) {
     const to = usageBoundTo(q);
@@ -2145,34 +2147,13 @@ function boundCards(list, all) {
     }
     out.push(host);
   }
-  return remoteGroups(out);
+  return out;
 }
-// remoteGroups: a Remote magpie's cards of several providers on one card
-// of its own, named for that computer, each provider in a box there as a
-// bound one is (huige545 on X: they stood among this computer's). Where
-// its first card was, so the order the user dragged holds (byUsageOrder
-// ranks them by the computer's id once the card is dragged). The remote's
-// own card, saying why nothing was read, never comes with others
-// (remoteCards). A card the user merged into another, or with others
-// merged into it, stays as they put it.
-function remoteGroups(list) {
-  const rid = (q) => q.from && q.provider.includes("/") && !q.bound && !usageBoundTo(q) && q.provider.split("/")[0];
-  if (!list.some(rid)) return list;
-  const out = [], by = new Map();
-  for (const q of list) {
-    const r = rid(q);
-    if (!r) { out.push(q); continue; }
-    if (!by.has(r)) by.set(r, out.push({ provider: r, name: q.from, icon: "magpie", windows: [], made: true, bare: true, remote: true, of: new Map() }) - 1);
-    const of = out[by.get(r)].of;
-    of.set(q.provider, [...(of.get(q.provider) || []), q]);
-  }
-  for (const i of by.values()) { out[i].bound = [...out[i].of.values()]; delete out[i].of; }
-  // a computer with one provider's cards: its card, named for both already
-  // ("Codex · Office"), the one it would hold
-  return out.flatMap((q) => q.remote && q.bound.length < 2 ? q.bound[0] : [q]);
-}
-// fromName: a remote's card named on its computer's card, less that
-// computer's name, which the card's head says ("Codex · magpie1" of
+// A Remote magpie's cards stand in the grid as this computer's do, each
+// provider a card of its own, named with that computer ("Codex · Office"):
+// bundled on one card they stood in a single narrow column (Andrew).
+// fromName: a remote's card named under its computer's name (the panel's
+// section), less that name, which the section's head says ("Codex · magpie1" of
 // "Codex · magpie1 · magpie2" on magpie2's); any other, quotaName's
 function fromName(q) {
   if (!q.from) return quotaName(q);
@@ -2186,98 +2167,23 @@ function fromName(q) {
 // folded with the card; then the card's provider's cost, calls and tokens
 // through magpie in the period, once the period is read
 function drawBound(card, first, part) {
-  if (first.remote) {
-    card.classList.add("subscription-remote");
-    card.style.setProperty("--remote-providers", first.bound.length);
-  }
   for (const subs of first.bound) {
     const q = subs[0];
     const box = card.appendChild(el("div", "subscription-acct subscription-bound"));
     box.dataset.bound = q.provider;
     const head = el("div", "subscription-account");
-    const name = el("b", "", first.remote ? fromName(q) : quotaName(q));
+    const name = el("b", "", quotaName(q));
     name.title = name.textContent;
-    head.append(first.remote ? remoteUsageHandle(q, box, card) : icon(q.icon), name);
+    head.append(icon(q.icon), name);
     if (!q.user && (q.plan || q.until)) head.append(planSpan(q));
     box.append(head);
     for (const s of subs) part(s, subs, box, !!card.dataset.folded || !usageAcctOpen(s, subs));
   }
-  // a remote's card: its accounts' figures alone
-  if (!usage || first.remote) return;
+  if (!usage) return;
   card.querySelector(".quota-spend")?.remove();
   const row = spendRow({ provider: first.provider, spend: usage.providers?.find((g) => g.id === first.provider) || { calls: 0 } });
   row.title = t("Calls through magpie in this period");
   card.append(row);
-}
-// remoteUsageHandle: a provider's logo on a remote's card is its handle,
-// as a card's is (usageHandle): it moves among that remote's providers
-// only, the card's heading staying where it is
-const remoteUsageBoxes = (card) => [...card.querySelectorAll(":scope > .subscription-bound")];
-function remoteUsageHandle(q, box, card) {
-  const b = el("button", "ag-handle us-handle");
-  b.type = "button";
-  b.setAttribute("aria-label", t("Arrange {agent}", { agent: fromName(q) }));
-  b.title = t("Drag to reorder · Alt+arrow keys to move");
-  b.append(icon(q.icon));
-  const focus = () => $(`#subscriptionUsage [data-bound="${CSS.escape(q.provider)}"] .us-handle`)?.focus(NO_SCROLL);
-  b.onkeydown = (e) => {
-    const step = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 }[e.key];
-    if (!e.altKey || !step || usageArranging) return;
-    e.preventDefault();
-    const keys = remoteUsageBoxes(card).map((c) => c.dataset.bound);
-    const saved = moveRemoteUsage(keys, q.provider, keys.indexOf(q.provider) + step);
-    // drawn anew, and again should the save fail: the keyboard stays here
-    focus();
-    saved.then(() => { if (document.activeElement === document.body) focus(); });
-  };
-  b.onpointerdown = (e) => {
-    if (usageArranging) return;
-    const boxes = remoteUsageBoxes(card), keys = boxes.map((c) => c.dataset.bound);
-    const gap = parseFloat(getComputedStyle(card).rowGap) || 0;
-    usageArranging = dragCards(e, b, box, card, boxes, (to) => moveRemoteUsage(keys, q.provider, to), () => {
-      usageArranging = false;
-      if (usageRenderPending) { usageRenderPending = false; renderQuotas(); }
-    }, (rects) => remoteUsageLayout(rects, gap));
-    if (usageArranging) unpin($("#view-usage"));
-  };
-  return b;
-}
-// remoteUsageLayout: dragCards' layout for a remote's providers, a grid
-// row as tall as its tallest box in the order tried
-function remoteUsageLayout(rects, gap) {
-  const left = [...new Set(rects.map((r) => r.left))];
-  return (order) => {
-    const at = [];
-    let top = rects[0].top;
-    for (let i = 0; i < order.length; i += left.length) {
-      const row = order.slice(i, i + left.length);
-      row.forEach((k, col) => { at[k] = { left: left[col], top }; });
-      top += Math.max(...row.map((k) => rects[k].height)) + gap;
-    }
-    return at;
-  };
-}
-// moveRemoteUsage is moveUsage for a remote's providers: saved after the
-// cards on the page, so the remote's card keeps its place (byUsageOrder),
-// what isn't on the page after them. Put back if the save fails.
-async function moveRemoteUsage(keys, key, to) {
-  const from = keys.indexOf(key);
-  if (from < 0 || to < 0 || to >= keys.length || from === to) return;
-  keys = [...keys];
-  keys.splice(to, 0, ...keys.splice(from, 1));
-  const prev = state.settings.usageOrder || [], shown = [...usageKeys(), ...keys];
-  const order = [...shown, ...prev.filter((k) => !shown.includes(k))];
-  state.settings = { ...state.settings, usageOrder: order };
-  unpin($("#view-usage"));
-  renderQuotas();
-  try {
-    const s = await writingPrefs(api("usage/arrange", { order }));
-    state.settings = { ...state.settings, usageOrder: s.usageOrder || [] };
-  } catch (e) {
-    state.settings = { ...state.settings, usageOrder: prev };
-    renderQuotas();
-    statusErr(e);
-  }
 }
 // A card's quota rows can be hidden one by one (wangshaowei39 on X:
 // Antigravity's Claude & GPT rows unwanted), by provider and row group, a
@@ -2399,8 +2305,7 @@ function quotaCardMenu(target, card, subs, from) {
     const anchor = from || box.firstElementChild, again = agentMenu?.anchor === anchor;
     closeAgentMenu();
     if (!again) openRowMenu(anchor, [
-      // a remote's card holds its own (remoteGroups), never another's
-      ...(subs[0].remote ? [] : [{ name: "Show on its own", icon: MOVE_UP, run: () => bindQuotaCard(box.dataset.bound, "") }]),
+      { name: "Show on its own", icon: MOVE_UP, run: () => bindQuotaCard(box.dataset.bound, "") },
       { name: "Hide from Overview", icon: EYE_OFF, run: () => hideQuotaCards(bound.flatMap(cardHideKeys), true) },
     ]);
     return;
@@ -2429,7 +2334,7 @@ function quotaCardMenu(target, card, subs, from) {
     ...rows,
     // a card shown inside another's, or the ones shown inside this one
     // their way back (boundCards)
-    ...(subs[0].remote ? [] : subs[0].bound || []).map((g, i) => ({ name: t("Show {name} on its own", { name: quotaName(g[0]) }), literal: true, icon: MOVE_UP, sep: !i, run: () => bindQuotaCard(g[0].provider, "") })),
+    ...(subs[0].bound || []).map((g, i) => ({ name: t("Show {name} on its own", { name: quotaName(g[0]) }), literal: true, icon: MOVE_UP, sep: !i, run: () => bindQuotaCard(g[0].provider, "") })),
     ...(subs[0].bound || subs[0].spend || who || peeked.length ? [] : [{ name: "Merge into…", icon: MERGE_INTO, sep: true, run: () => pickBound(anchor, subs[0]) }]),
     // the ones hidden already, from the menu that hid them
     ...(others ? [{ name: t("Show {n} Hidden", { n: others }), literal: true, icon: EYE, sep: true, run: (e) => openHidden(e, "quotaHid", () => { quotaHidOpen = true; renderQuotaHid(); }) }] : []),
