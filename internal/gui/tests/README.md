@@ -44,6 +44,17 @@ picked as one animation of its own, not a style write each frame
 `MAGPIE_ASSETS` selects older assets to see it fail, `BROWSER`, `LANGS`
 and `WIDTHS` narrow a run.
 
+# context-mode and old Node.js
+
+`library-ctxmode-node.test.cjs` checks what context-mode's tab says about
+Node.js (999gml269557 on X: several installed, and only "too old" said).
+With none new enough, the ones that are here are named with where they are
+and nothing can be switched on; with one that is, only an agent that runs
+context-mode on the terminal's own old one (Pi) says so, and it can be
+switched off but not on. In five languages at 980px and 380px, Chromium and
+WebKit; `MAGPIE_ASSETS` selects older assets to see it fail, `BROWSER`
+narrows a run.
+
 # Dropdown browser regression
 
 `library-bring-in-pinned.test.cjs` checks that Bring in stays at the foot
@@ -2403,6 +2414,15 @@ the new language, and going back asks for nothing; set in another window, it
 follows; its words unreadable, it stays in the language it had, asks no more
 than twice and follows once they can be read. Chromium and WebKit; `BROWSER`
 narrows a run.
+
+`styles-let-go.test.cjs` switches between Agents and Providers and counts the
+rule `letStylesGo` (app.js) puts in a sheet and takes out, which makes WebKit
+let go of the styles it kept of pages shown before: none after seven
+switches, nor while pages are being switched; one once the page rests after
+the eighth, none after that, and one more after eight more. The sheet is left
+empty, and a CSS animation that was running goes on as the same one. The
+browser's memory can't be read there: it was measured in a real window.
+Chromium and WebKit; `BROWSER` narrows a run.
 
 `window-shown-keeps-labels.test.cjs` hides and shows the window and the
 tray panel as the app tells the page (Fishking Li on Discord: on Windows

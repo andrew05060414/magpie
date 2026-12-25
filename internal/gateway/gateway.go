@@ -1337,8 +1337,9 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		cutsNothing := s.handingOver() || s.grace.Load() > 0
 		if !cutsNothing {
 			// before Shutdown, which would wait for the requests these
-			// agents have in flight
+			// agents have in flight, and for a page's command
 			stopArtifactWork(errQuitEarly)
+			stopDesktopCommands()
 		}
 		// a socket's connection was taken from the server (hijacked), so
 		// Shutdown doesn't wait for it: each ends after its turn in flight
@@ -1367,6 +1368,9 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		defer stopWaiting()
 		if still := artifactWork.wait(w); still != nil {
 			log.Printf("gateway: ending before %s", strings.Join(still, ", "))
+		}
+		if n := endDesktopCommands(w); n > 0 {
+			log.Printf("gateway: ending before %d commands of its pages have", n)
 		}
 		s.subscription.abortAll()
 		close(s.sessionsSaved)
@@ -12624,7 +12628,7 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 			n := askedOutput(p, model)
 			if to != provider.Anthropic {
 				// the window holds the prompt and the reply together
-				n = roomedOutput(n, contextOf(p, model), estimate(req))
+				n = ownOutput(p, model, estimate(req))
 			}
 			if n > 0 {
 				r := *req
