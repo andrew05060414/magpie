@@ -1952,7 +1952,7 @@ func codexIn(at place) *Agent {
 	// provider, catalog and effort); it answers the model Codex was on
 	// then, for Unwire to go back to
 	unroute := func() (string, error) {
-		forget(at.key("codex.out"), at.key("codex.joined"), at.key("codex.beside"))
+		forget(at.key("codex.relogin_model"), at.key("codex.out"), at.key("codex.joined"), at.key("codex.beside"))
 		if err := giveTables(); err != nil {
 			return "", err
 		}
@@ -2036,6 +2036,16 @@ func codexIn(at place) *Agent {
 		forget(at.key("codex.out"), at.key("codex.out_own"), at.key("codex.out_stand"))
 		stash(map[string]string{at.key(mark): "1"})
 		return settle()
+	}
+	// A receipt for a switch-mode model Sync itself moved from beside
+	// the built-in provider when the sign-in went away (#11557). It is
+	// separate from codex.out: that mark also informs account/usage state.
+	reloginKey := at.key("codex.relogin_model")
+	clearRelogin := func() error {
+		if stashShared()[reloginKey] != "" {
+			return stashSave(map[string]string{reloginKey: ""})
+		}
+		return nil
 	}
 	set := func(v string) error {
 		if v == "" {
@@ -2302,7 +2312,7 @@ func codexIn(at place) *Agent {
 				stash(map[string]string{at.key("codex.model"): get("model"), at.key("codex.effort"): get("model_reasoning_effort"),
 					at.key("codex.provider"): get("model_provider"), at.key("codex.catalog"): get("model_catalog_json")})
 			}
-			forget(at.key("codex.out"))
+			forget(reloginKey, at.key("codex.out"))
 			if err := dropProvider(); err != nil {
 				return false, err
 			}
@@ -2417,6 +2427,22 @@ func codexIn(at place) *Agent {
 			return ""
 		},
 		Sync: func() error {
+			pending := stashShared()[reloginKey]
+			if pending != "" {
+				// Check before maintenance restores a missing provider table.
+				// A manual provider/model/route change supersedes this receipt.
+				table, err := edit.GetTOMLTable(path, "model_providers."+magpieID)
+				if err != nil {
+					return err
+				}
+				if !takesOver() || !asProvider() || !viaBase() || !ownCatalog(get("model_catalog_json")) ||
+					!ownTable(table) || get("model") != pending || disconnected() {
+					if err := clearRelogin(); err != nil {
+						return err
+					}
+					pending = ""
+				}
+			}
 			// a table an older magpie wrote for another app's provider
 			// goes, wired or not: Codex refuses its config with it
 			if err := tidyTables(); err != nil {
@@ -2503,7 +2529,27 @@ func codexIn(at place) *Agent {
 			// sign-in, as an older magpie left a Codex signed in with an
 			// API key: its picker never had magpie's models (#322)
 			if m := get("model"); isMagpie(m) && viaBase() && get("model_provider") == "" && !chatGPT() {
-				return set(m)
+				restore := onHere && !onAnotherMachine(at.gw()) && takesOver() && !disconnected() &&
+					!settings.AccountDiscoveryOff() && (beside() || joined())
+				if err := set(m); err != nil {
+					return err
+				}
+				if restore && asProvider() {
+					return stashSave(map[string]string{reloginKey: m})
+				}
+				return nil
+			}
+			if pending != "" && onHere && !onAnotherMachine(at.gw()) && !settings.AccountDiscoveryOff() {
+				// Unlike chatGPT's optimistic fallback for partial reads, a
+				// recovery requires a positive observation of the new login.
+				if signedIn, known := codexChatGPTKnown(dir); known && signedIn && !out() && !outStays() {
+					if err := set(pending); err != nil {
+						return err
+					}
+					if !asProvider() {
+						return clearRelogin()
+					}
+				}
 			}
 			// the ChatGPT account ran out on one of Codex's own models,
 			// wired beside the sign-in (joined, or beside after Codex
@@ -2712,8 +2758,13 @@ func codexIn(at place) *Agent {
 		Fields: []Field{
 			{
 				Key: "model", Label: "model",
-				Get:     func() string { return get("model") },
-				Set:     set,
+				Get: func() string { return get("model") },
+				Set: func(v string) error {
+					if err := clearRelogin(); err != nil {
+						return err
+					}
+					return set(v)
+				},
 				Options: func(map[string]string) []Option { return modelOptions(true, get("model")) },
 			},
 			{
@@ -2885,6 +2936,9 @@ func codexIn(at place) *Agent {
 						return fmt.Errorf("sign-in is api, gateway, switch or empty (ChatGPT), not %q", v)
 					}
 					v = codexLoginShown(v)
+					if err := clearRelogin(); err != nil {
+						return err
+					}
 					stash(map[string]string{at.key("codex.login"): v})
 					m := get("model")
 					own := stashShared()[at.key("codex.out_own")]
