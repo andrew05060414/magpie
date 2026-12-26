@@ -31,13 +31,13 @@ const lib = () => ({
   ],
 });
 
-function server(lang, posts) {
+function server(lang, posts, fixture = lib) {
   return async (route) => {
     const req = route.request(), url = new URL(req.url());
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"light",web:true};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
     if (url.pathname === "/api/state") return route.fulfill({ json: { agents: [], profiles: [], settings: { lang, theme: "light" } } });
-    if (url.pathname === "/api/library") return route.fulfill({ json: lib() });
+    if (url.pathname === "/api/library") return route.fulfill({ json: fixture() });
     if (url.pathname === "/api/library/skill") {
       if (url.searchParams.get("name") === "orca-cli") return route.fulfill({ status: 500, contentType: "text/plain", body: `open ${LIB}/skills/orca-cli/SKILL.md: no such file or directory` });
       return route.fulfill({ json: { file: "SKILL.md", text: "---\nname: writer\n---\n\n# Writer\n", path: `${LIB}/skills/writer`, files: ["SKILL.md"] } });
@@ -127,3 +127,32 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     });
   }
 }
+
+test("unreadable shared skill cannot send a remove, delete or put-back request", async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.addInitScript(() => {
+    localStorage.setItem("magpie.libTab", "skills");
+    localStorage.setItem("magpie.skillPart", "library");
+  });
+  const posts = [];
+  await page.route("**/*", server("en", posts, () => {
+    const state = lib();
+    state.skills.push({name:"unreadable", metadataUnavailable:true, kind:"folder",
+      shared:HOME+"/.agents/skills/unreadable", agents:["claude"], back:["claude"]});
+    return state;
+  }));
+  await page.goto("http://magpie.test/");
+  await page.locator('button[data-view="library"]').click();
+  const row = page.locator(".lib-skill").filter({hasText:"unreadable"}).first();
+  await row.waitFor();
+  assert.ok((await row.textContent()).includes("Cannot read this skill’s metadata"));
+  assert.ok(!(await row.textContent()).includes("Its folder is gone"));
+  const trash = row.locator("button.danger").first();
+  assert.ok(await trash.isDisabled());
+  await trash.dispatchEvent("click"); // exercise the handler's own guard too
+  await row.locator(".who").click();
+  assert.equal(await page.locator("#modal .editor:visible").count(), 0);
+  assert.deepEqual(posts, []);
+});

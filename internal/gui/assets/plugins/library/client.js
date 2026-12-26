@@ -10052,7 +10052,7 @@ magpie.plugin("library", (ctx) => {
       onlyBundle("skills", lib.skills);
       const scanHint = el("div", "lib-scanlisthint-wrap");
       scanHint.hidden = true;
-      const checkNames = lib.skills.filter((s) => !s.missing).map((s) => s.name);
+      const checkNames = lib.skills.filter((s) => !s.missing && !s.metadataUnavailable).map((s) => s.name);
       body.append(rh, ...bundleBar("skills"), scanHint);
       if (checkNames.length) withCheck((c) => c.listHint(lib, scanHint, checkNames));
       drawSkills(box, all);
@@ -13543,7 +13543,7 @@ magpie.plugin("library", (ctx) => {
   // (skill_calls.go): the library hasn't it, Add brings it from there, or
   // has it and doesn't give it the agents this one goes to. after, for
   // the skill's sheet, runs once Add or Give is done
-  const callsLined = (s) => !!s.calls?.length && !s.missing && !s.offHere && !isGone(s);
+  const callsLined = (s) => !!s.calls?.length && !s.missing && !s.metadataUnavailable && !s.offHere && !isGone(s);
   function skillCallsLine(s, after) {
     if (!callsLined(s)) return null;
     const line = el("div", "lib-hereline lib-callsline");
@@ -13621,9 +13621,10 @@ magpie.plugin("library", (ctx) => {
     }
     // synced in by its source and not fetched here yet (#5715)
     if (s.pending) nm.append(tag(t("Not fetched yet"), "warn lib-pending", t("Not fetched on this computer yet: Update tries again")));
+    if (s.metadataUnavailable) nm.append(tag(t("Cannot read this skill’s metadata"), "warn"));
     if (skillProblem(s)) nm.append(frontmatterTag(s));
     if (s.manual) nm.append(manualTag(s.name));
-    if (!s.missing) withCheck((c) => c.rowTag(s, lib, nm, () => viewSkill(s)));
+    if (!s.missing && !s.metadataUnavailable) withCheck((c) => c.rowTag(s, lib, nm, () => viewSkill(s)));
     if (lib.skillRouter && s.router === "direct" && !s.manual) nm.append(tag(t("Not through the router"), "lib-direct", t("Each agent is given it as its own skill, as with the skill router off.")));
     // turned off on this computer alone: no agent here gets it, the ticks
     // stay what a sync carries to the others, and a sync doesn't turn it
@@ -13699,6 +13700,7 @@ magpie.plugin("library", (ctx) => {
     // off this computer (@Eternalfate__ on X: a trash that only put it
     // back left no way to)
     const rm = button("", "lib-icon danger", () => confirmRemoveSkill(s));
+    rm.disabled = !!s.metadataUnavailable;
     rm.append(svg(GLYPH.trash, 13, 1.4));
     rm.title = t("Remove");
     acts.append(rm);
@@ -13924,6 +13926,7 @@ magpie.plugin("library", (ctx) => {
   // only linked to; a folder elsewhere it linked to stays, and so does an
   // agent's own skill by its name. Put back is the sheet's other way.
   function confirmRemoveSkill(s) {
+    if (s.metadataUnavailable) return; // cannot safely decide what would be removed or put back
     const back = !s.missing && s.back?.length ? s.back.map(nameOf).join(", ") : "";
     const ed = el("div", "editor lib-editor");
     const head = el("div", "ehead");
@@ -13962,6 +13965,7 @@ magpie.plugin("library", (ctx) => {
   // Markdown is shown as it reads, its front matter as rows; Save writes
   // the library's folder, so every agent given the skill gets it.
   async function viewSkill(s, file = "") {
+    if (s.metadataUnavailable) { status(t("Cannot read this skill’s metadata"), "warn"); return; }
     const ed = el("div", "editor lib-editor lib-reader lib-skillfile");
     const head = el("div", "ehead");
     const pick = el("button", "lib-filepick");

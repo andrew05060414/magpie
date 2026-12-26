@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -775,6 +774,8 @@ type SkillView struct {
 	Missing          bool              `json:"missing,omitempty"` // its folder is gone
 	Problems         map[string]string `json:"problems,omitempty"`
 	Check            *SkillCheck       `json:"check,omitempty"` // what the last check for updates found
+	// MetadataUnavailable means the manifest could not be read, not that its folder is gone.
+	MetadataUnavailable bool `json:"metadataUnavailable,omitempty"`
 	// Always are the agents that have it whatever the library gives them:
 	// it is kept in ~/.agents/skills, which they read themselves (#595)
 	Always []string `json:"always,omitempty"`
@@ -1265,12 +1266,13 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 			// says it came from (#4645)
 			sv.Origin = o.String()
 		}
-		if b, err := os.ReadFile(filepath.Join(skillDir(s.Name), "SKILL.md")); err == nil {
+		if b, err := readViewSkill(s, os.OpenRoot); err == nil {
 			m := parseMeta(b)
 			sv.Description, sv.Manual, sv.FrontmatterError = m.Description, m.Manual, m.FrontmatterError
 			sv.Calls = l.callViews(s, b)
 		} else {
-			sv.Missing = true
+			sv.Missing = absent(err)
+			sv.MetadataUnavailable = !sv.Missing
 		}
 		sv.Check = lastCheck(s.Name)
 		sv.Edited, _ = l.editState(s, targets)
