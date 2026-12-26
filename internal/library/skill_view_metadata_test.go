@@ -102,3 +102,42 @@ func TestSkillViewRejectsChangedRoot(t *testing.T) {
 		t.Fatalf("replacement: %q, %v", b, err)
 	}
 }
+
+// The same registered folder alias must be unavailable while its target
+// exists, but missing when the existing dangling-source check finds it gone.
+// The missing classification does not permit reading the redirected source.
+func TestSkillViewRegisteredAliasStatus(t *testing.T) {
+	sandbox(t)
+	parent := t.TempDir()
+	for _, tc := range []struct {
+		name    string
+		missing bool
+	}{
+		{"present", false},
+		{"missing", true},
+	} {
+		source := filepath.Join(parent, tc.name+"-source")
+		if !tc.missing {
+			write(t, filepath.Join(source, "SKILL.md"), "not a direct source")
+		}
+		alias := filepath.Join(parent, tc.name+"-alias")
+		symlink(t, source, alias)
+		symlink(t, alias, skillDir(tc.name))
+		s := &Skill{Name: tc.name, Source: &Source{Kind: "folder", Dir: alias}}
+		if data, err := readViewSkill(s, os.OpenRoot); !errors.Is(err, os.ErrPermission) || len(data) != 0 {
+			t.Fatalf("%s: redirected metadata read: %q, %v", tc.name, data, err)
+		}
+		l, err := load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.Skills = append(l.Skills, s)
+		if err := l.save(); err != nil {
+			t.Fatal(err)
+		}
+		v := skillView(t, tc.name)
+		if v.Missing != tc.missing || v.MetadataUnavailable == tc.missing || v.Description != "" {
+			t.Errorf("%s: missing=%t unavailable=%t description=%q", tc.name, v.Missing, v.MetadataUnavailable, v.Description)
+		}
+	}
+}

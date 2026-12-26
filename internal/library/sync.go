@@ -1271,7 +1271,9 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 			sv.Description, sv.Manual, sv.FrontmatterError = m.Description, m.Manual, m.FrontmatterError
 			sv.Calls = l.callViews(s, b)
 		} else {
-			sv.Missing = absent(err)
+			// markDangling has already checked whether an installed link
+			// actually leads nowhere, even when we refuse to open its source.
+			sv.Missing = absent(err) || s.Dangling
 			sv.MetadataUnavailable = !sv.Missing
 		}
 		sv.Check = lastCheck(s.Name)
