@@ -943,7 +943,7 @@ function routingPage(part) {
     fast: "The one that answered fastest lately goes first.",
     keys: "Keys that suit the request go first, then in their order.",
   };
-  const LONE = "Only one account or key is on for this, so routing has nothing to choose between. Turn on a second in the provider's editor, and how it routes is set under Several accounts or keys below.";
+  const LONE = "Check enabled accounts or keys in the provider's editor. For routing settings, see Several accounts or keys below.";
 
   // a client the user named on the Requests page (settings.clientLooks)
   // after the agents magpie knows, which it never stands over
@@ -4255,8 +4255,12 @@ function routingPage(part) {
     chip.hidden = lone || (none && !g);
     goTo(chip, g ? "group:" + g.id : pool ? "pool:" + f.provider : "", g ? g.name : f?.name || r.provider);
     hubText();
+    // Without a group membership snapshot, a singleton trace counts entries,
+    // not enabled accounts. A pool loaded now doesn't describe a past request.
+    const count = on === 1 && !g?.members?.length && r.order.length === 1 ? t("1 entry recorded")
+      : t(on === 1 ? "one on" : "{n} on", { n: on });
     const name = g ? g.name : f?.name || r.provider, tail = (g ? " · " + t("routing group") : "")
-      + (none ? (r.done ? "" : " · " + waitWord(r)) : " · " + t(on === 1 ? "one on" : "{n} on", { n: on }))
+      + (none ? (r.done ? "" : " · " + waitWord(r)) : " · " + count)
       + (many > 1 ? " · " + t("{n} agents at once", { n: many }) : "");
     // its name opens its settings (KaCli Core H on Discord): a group's
     // editor, or its provider's

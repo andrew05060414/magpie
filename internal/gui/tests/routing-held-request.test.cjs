@@ -114,6 +114,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           assert.equal((await why.textContent()).trim(), want);
           const body = await page.locator("#view-routing").innerText();
           assert.ok(!body.includes(lone[lang]), "the one-account hint is not shown");
+          const editorHint = await page.evaluate(([lang, key]) => (lang === "en" ? key : I18N[lang][key]),
+            [lang, "Check enabled accounts or keys in the provider's editor. For routing settings, see Several accounts or keys below."]);
+          assert.ok(!body.includes(editorHint), "an empty route has no provider-editor hint");
           assert.deepEqual(errors, []);
         });
       }

@@ -26,6 +26,9 @@ const scenes = {
     pools: [{ provider: "relay", name: "Relay", icon: "generic", kind: "key", who: ["relay-a", "relay-b"], routing: "", affinity: "" }],
   },
 };
+// A side request succeeded on its first attempt, even though two keys are
+// configured. The historical record and the current editor answer different questions.
+scenes.partial = { order: scenes.pooled.order.slice(0, 1), pools: scenes.pooled.pools };
 // filler groups above the pools, so that the way to them is a long one
 const filler = Array.from({ length: 14 }, (_, i) => ({ id: "g" + i, name: "Filler " + i, routing: "", members: ["relay/gpt-6-astra"],
   ready: true, memberInfo: [{ id: "relay/gpt-6-astra", ready: true }], offers: [], shared: [] }));
@@ -58,11 +61,18 @@ function serve(lang, scene) {
 
 // the words, as each language says them
 const lone = {
-  en: "Only one account or key is on for this, so routing has nothing to choose between. Turn on a second in the provider's editor, and how it routes is set under Several accounts or keys below.",
-  zh: "这里只开了一个账号或 Key，路由没有可选的。在供应商的编辑页再开一个，路由方式就在下面的「多账号 / 多 Key」里设置。",
-  "zh-TW": "這裡只開了一個帳號或 Key，路由沒有可選的。在供應商的編輯頁再開一個，路由方式就在下面的「多帳號 / 多 Key」裡設定。",
-  ja: "有効なアカウントやキーが 1 つだけなので、ルーティングに選択肢はありません。プロバイダの編集画面で 2 つ目を有効にすると、ルーティングは下の「複数のアカウントやキー」で設定できます。",
-  de: "Hier ist nur ein Konto oder Schlüssel aktiv, also hat die Weiterleitung keine Wahl. Aktiviere im Editor des Anbieters ein zweites; wie weitergeleitet wird, legst du dann unten unter „Mehrere Konten oder Schlüssel“ fest.",
+  "en": "Check enabled accounts or keys in the provider's editor. For routing settings, see Several accounts or keys below.",
+  "zh": "可以在供应商编辑页查看已启用的账号或 Key。路由设置见下方的「多账号 / 多 Key」。",
+  "zh-TW": "可以在供應商編輯頁查看已啟用的帳號或 Key。路由設定見下方的「多帳號 / 多 Key」。",
+  "ja": "有効なアカウントやキーはプロバイダの編集画面で確認できます。ルーティング設定は下の「複数のアカウントやキー」をご覧ください。",
+  "de": "Aktive Konten oder Schlüssel lassen sich im Anbieter-Editor prüfen. Die Routing-Einstellungen stehen unten unter „Mehrere Konten oder Schlüssel“.",
+};
+const recorded = {
+  "en": "1 entry recorded",
+  "zh": "记录了 1 项",
+  "zh-TW": "記錄了 1 項",
+  "ja": "記録は 1 件",
+  "de": "1 Eintrag erfasst",
 };
 const change = { en: "Change how Relay routes", zh: "改 Relay 的路由方式", "zh-TW": "改 Relay 的路由方式", ja: "Relay のルーティングを変更", de: "Ändern, wie Relay weiterleitet" };
 const smart = { en: "Quota first", zh: "额度优先", "zh-TW": "額度優先", ja: "枠優先", de: "Kontingent zuerst" };
@@ -90,6 +100,15 @@ async function open(engine, lang, scene, width, t) {
 }
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  test(`${engine}: one recorded attempt doesn't change navigation to the two-key pool`, async (t) => {
+    const { page, errors } = await open(engine, "en", "partial", 1100, t);
+    const chip = page.locator(".rt-hub i.rt-go");
+    await chip.waitFor();
+    assert.equal(await chip.getAttribute("data-go"), "pool:relay");
+    assert.equal((await page.locator(".rt-what > span").textContent()).trim(), "· 1 entry recorded");
+    assert.deepEqual(errors, []);
+  });
+
   for (const lang of ["en", "zh", "zh-TW", "ja", "de"]) {
     for (const width of [1100, 420]) {
       test(`${engine} ${lang} ${width}px: one key on has no routing to name, and says how to get one`, async (t) => {
@@ -100,6 +119,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.waitForTimeout(150);
         assert.equal(await page.locator(".rt-hub i").isHidden(), true, "the chip names no routing");
         assert.equal((await page.locator(".rt-mode").textContent()).trim(), lone[lang]);
+        assert.equal((await page.locator(".rt-what > span").textContent()).trim(), "· " + recorded[lang]);
         await page.locator(".rt-prov").first().waitFor();
         assert.equal((await page.locator(".rt-prov").first().innerText()).trim(), "Solo", "the heading names no routing");
         assert.equal(await page.locator(".rt-go").count(), 0);
