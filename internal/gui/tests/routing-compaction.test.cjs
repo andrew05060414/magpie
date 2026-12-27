@@ -20,12 +20,20 @@ const route = (id, fields) => {
     id, seq: id, time: at(1), agent: "codex", model: "codex/gpt-6-astra", provider: "codex",
     order: [account], done: true, status: 200, ms: 900, tokens: 1200, ...fields,
   };
-  r.tries = [{ id: account.id, model: account.model, start: at(1), done: true, status: 200, ms: 900 }];
+  const first = r.order[0];
+  r.tries = [{ id: first.id, model: first.model, start: at(1), done: true, status: 200, ms: 900 }];
   return r;
 };
 const routes = [
   route(102, { compaction: account.id }),
-  route(101, {}),
+  // A two-member group answered by the first member. The saved side route
+  // names the group and both configured members, but only one attempted row.
+  route(101, { model: "poster", group: { id: "poster", name: "Poster", routing: "order",
+    members: ["codex/gpt-6-astra", "demo/image"] } }),
+  // Side requests on this trace format contain attempted rows only. There is
+  // no kind or candidate-count field to distinguish them from a chat singleton.
+  route(100, { model: "demo/image", order: [{ id: "demo#a", provider: "demo", name: "Demo",
+    who: "sample", kind: "key", model: "image", rest: { why: "rate", by: "cooldown", status: 429, until: at(-1) } }] }),
 ];
 
 function serve(lang) {
@@ -84,6 +92,21 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.locator(".rt-req").nth(1).click();
       await page.waitForFunction((pattern) => !new RegExp(pattern).test(document.querySelector(".rt-steps li.why").textContent), pinned.source);
       assert.doesNotMatch(await why(), pinned);
+      const recorded = { en: "This routing record lists biz@example.com for poster.",
+        zh: "这条路由记录列出了 poster 的 biz@example.com。",
+        "zh-TW": "這筆路由記錄列出了 poster 的 biz@example.com。",
+        ja: "このルーティング記録には poster の biz@example.com が表示されています。",
+        de: "Dieser Routing-Eintrag nennt biz@example.com für poster." }[lang];
+      assert.equal(await why(), recorded);
+      // Rest describes this entry, not whether other accounts or keys existed.
+      await page.locator(".rt-req").nth(2).click();
+      await page.waitForFunction(() => document.querySelector(".rt-steps li.why")?.textContent.includes("sample"));
+      const resting = { en: "This routing record lists Demo · sample as resting for demo/image.",
+        zh: "这条路由记录显示，Demo · sample 对 demo/image 处于休息状态。",
+        "zh-TW": "這筆路由記錄顯示，Demo · sample 對 demo/image 處於休息狀態。",
+        ja: "このルーティング記録では、demo/image の Demo · sample は休止中です。",
+        de: "Dieser Routing-Eintrag führt Demo · sample für demo/image als pausiert auf." }[lang];
+      assert.equal(await why(), resting);
       assert.deepEqual(errors, []);
     });
   }

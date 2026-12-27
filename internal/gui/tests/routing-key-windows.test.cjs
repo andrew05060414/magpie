@@ -174,7 +174,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     for (const width of [1100, 440]) {
       test(`${engine} ${lang} ${width}px: one key on still says what it has left`, async (t) => {
         const { page, errors, say, row, why } = await open(t, engine, lang, "lone", width);
-        assert.equal((await why()).trim(), await say("{name} has one key on — nothing to choose between.", { name: "Kimi Code (China)" }));
+        assert.equal((await why()).trim(), await say("This routing record lists {who} for {model}.", { who: "Kimi Code (China)", model: "gpt-6-astra" }));
         // the 5 hours' share renews with the 5 hours, in 2 h, not the week's 26
         const used = await say("{n} used · renews in {d}", { n: "49%", d: await say("{n} h", { n: "2" }) });
         // its row in the story has a bar; it answered, so it says that

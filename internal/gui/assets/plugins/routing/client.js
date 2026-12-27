@@ -1248,9 +1248,10 @@ function routingPage(part) {
     if (r.sealedTask && r.leadAccount === f.id) return t("{who} goes first: it answered the parent agent and may be needed to read this encrypted task.", { who: w });
     if (r.compaction && r.order.length === 1) return t("{who} compacted this conversation natively, and only it can read that compaction, so the conversation stays on it: other accounts aren't asked. Start a new conversation to use them.", { who: w });
     if (r.order.length === 1) {
-      if (f.rest) return t("{who} is the only one, so it's tried though it is resting.", { who: w });
-      return f.kind === "account" ? t("{who} is the only account on for {model} — nothing to choose between.", { who: w, model: wentOn(r) })
-        : t("{name} has one key on — nothing to choose between.", { name: f.name });
+      // Older side routes recorded attempts, not the full set of candidates.
+      // One recorded row doesn't show that no other account or key was on.
+      return t(f.rest ? "This routing record lists {who} as resting for {model}." : "This routing record lists {who} for {model}.",
+        { who: w, model: wentOn(r) });
     }
     if (f.rest) return t("Every one is resting after a failure, so {who}, first in line, is tried all the same.", { who: w });
     if (f.creditsLast) return t("Every one here has used up its allowance and goes on on its credits, set to spend them only after everything else, so {who}, first in line, goes first.", { who: w });

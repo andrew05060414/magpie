@@ -293,7 +293,7 @@ for (const engine of engines) {
           const story = await page.locator(".rt-steps").textContent();
           assert(story.includes(said), `${said}\nnot in\n${story}`);
           // nothing says ChatGPT served the model the lead asked for
-          if (i === 0 && lang === "en") assert(!story.includes("ChatGPT serves it") && story.includes("only account on for codex/gpt-6-astra"), story);
+          if (i === 0 && lang === "en") assert(!story.includes("ChatGPT serves it") && story.includes("This routing record lists me@example.com for codex/gpt-6-astra."), story);
         }
         assert.deepEqual(errors, []);
       });
