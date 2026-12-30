@@ -200,10 +200,15 @@ func codexHeld(who string, now time.Time) (codexHold, bool) {
 // spent for it, or its window started again (restarted). A rate limit's
 // stands: a new window says nothing of it.
 func liftCodexHold(user string) {
+	liftCodexHoldTill(user, func(time.Time) bool { return true })
+}
+
+// liftCodexHoldTill is liftCodexHold for a hold whose end till picks.
+func liftCodexHoldTill(user string, till func(until time.Time) bool) {
 	codexHolds.Lock()
 	defer codexHolds.Unlock()
 	who := strings.ToLower(user)
-	if h, ok := codexHolds.m[who]; ok && h.why != failRate {
+	if h, ok := codexHolds.m[who]; ok && h.why != failRate && till(h.until) {
 		delete(codexHolds.m, who)
 	}
 }
@@ -230,6 +235,7 @@ func (s *Server) writeCodexHeld(w http.ResponseWriter, r *http.Request, h codexH
 			w.Header()[k] = vs
 		}
 		w.Header().Set("Content-Type", cmp.Or(h.ctype, "application/json"))
+		notAPage(w.Header())
 		w.WriteHeader(h.status)
 		w.Write(h.body)
 	}

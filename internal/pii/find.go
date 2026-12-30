@@ -3,6 +3,7 @@ package pii
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"log"
@@ -73,6 +74,10 @@ type backend struct {
 	// for that read instead of reading it beside it (subagents started
 	// at once send one system prompt each)
 	reading map[[32]byte]chan struct{} // guarded by cache.mu
+	// later are the texts read after their requests were answered, by the
+	// start of their hash: one copy of each, for all such readings
+	// (keepLater)
+	later map[uint64]*unread // guarded by cache.mu
 	// speed is how fast the model read of late, in bytes a second
 	// (math.Float64bits; 0 before it has read a chunk): what wontFit
 	// judges a request's time by
@@ -143,8 +148,11 @@ const backlogCap = guardChunk
 type sentSet struct {
 	mu        sync.Mutex
 	cur, prev map[[32]byte]bool
-	// added says a hash was added since the set was last written
-	added bool
+	// fresh are the hashes added since the set was last written, sentKept
+	// at most: past that, and after a write that failed, lost says the
+	// whole set is to be written
+	fresh [][32]byte
+	lost  bool
 }
 
 const sentMax = 50000
@@ -160,8 +168,12 @@ func (s *sentSet) mark(us []unit) map[[32]byte]bool {
 		}
 	}
 	for _, u := range us {
-		if !was[u.k] {
-			s.added = true
+		if !was[u.k] && !s.cur[u.k] && !s.lost {
+			if len(s.fresh) < sentKept {
+				s.fresh = append(s.fresh, u.k)
+			} else {
+				s.fresh, s.lost = nil, true
+			}
 		}
 		s.add(u.k)
 	}
@@ -185,19 +197,26 @@ func (s *sentSet) keep(ks [][32]byte) {
 	}
 }
 
-// take is the set's hashes but those drop says to leave out, the newest
-// generation first and max at most, when any were added since the last
-// take or all is set (ok). The caller holds what drop reads.
-func (s *sentSet) take(drop func([32]byte) bool, max int, all bool) (ks [][32]byte, ok bool) {
+// takeFresh is the hashes added since the set was last written but those
+// drop says to leave out, or whole when the whole set is to be written.
+// The caller holds what drop reads.
+func (s *sentSet) takeFresh(drop func([32]byte) bool) (ks [][32]byte, whole bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.added && !all {
-		return nil, false
-	}
-	s.added = false
+	ks, s.fresh = slices.DeleteFunc(s.fresh, drop), nil
+	return ks, s.lost
+}
+
+// take is the set's hashes but those drop says to leave out, the newest
+// generation first and max at most, for a write of the whole set. The
+// caller holds what drop reads.
+func (s *sentSet) take(drop func([32]byte) bool, max int) (ks [][32]byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fresh, s.lost = nil, false
 	for k := range s.cur {
 		if len(ks) >= max {
-			return ks, true
+			return ks
 		}
 		if !drop(k) {
 			ks = append(ks, k)
@@ -205,19 +224,19 @@ func (s *sentSet) take(drop func([32]byte) bool, max int, all bool) (ks [][32]by
 	}
 	for k := range s.prev {
 		if len(ks) >= max {
-			return ks, true
+			return ks
 		}
 		if !s.cur[k] && !drop(k) {
 			ks = append(ks, k)
 		}
 	}
-	return ks, true
+	return ks
 }
 
 // again says the set wasn't written after all: the next take writes it.
 func (s *sentSet) again() {
 	s.mu.Lock()
-	s.added = true
+	s.fresh, s.lost = nil, true
 	s.mu.Unlock()
 }
 
@@ -240,7 +259,7 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 	lenient := IsBounded(ctx)
 	full := isFull(ctx)
 	seen := make(map[[32]byte]bool, len(miss))
-	left := b.missing(texts, miss, nil, seen, nil)
+	left := b.missing(miss, nil, seen, nil)
 	backlog := b.sent.mark(left)
 	if len(backlog) < len(left) {
 		b.saveSentSoon() // what is new in the set is kept for after a restart
@@ -254,7 +273,7 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 	until, bounded := ctx.Deadline()
 	early := !full && (bounded || lenient)
 	if ctx.Err() != nil {
-		return b.partial(ctx, texts, miss, out)
+		return b.partial(ctx, miss, out)
 	}
 	if err := b.heldBack(); err != nil {
 		return nil, err
@@ -271,8 +290,9 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 	b.readers.Add(1)
 	// the goroutine below has lists of its own: this one may answer with
 	// what is known (partial) while it reads. Their pieces, hashed by
-	// missing above, are only read from here on.
-	go func(out [][]redact.Found, miss []unread) {
+	// missing above, are only read from here on. ctx is its own variable
+	// too: it lets go of the request once that is answered.
+	go func(ctx context.Context, out [][]redact.Found, miss []*unread) {
 		defer b.readers.Done()
 		held, heldAfter := false, false // the turn, and whether taken after the answer
 		defer func() {
@@ -290,33 +310,40 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 			}
 		}
 		rctx := ctx
-		after := context.WithoutCancel(ctx)
-		if bounded {
-			var stop context.CancelFunc
-			after, stop = context.WithDeadline(after, until)
-			defer stop()
-		}
 		// what this call's chunks found, by hash, whatever the cache
 		// lets go of meanwhile
 		got := map[[32]byte][]redact.Found{}
-		miss = b.still(texts, miss, got, out)
+		miss = b.still(miss, got, out)
 		read := 0                   // of the backlog
 		skip := map[[32]byte]bool{} // own text there is no time for
+		// own is what of a Bounded request's text wasn't sent before it,
+		// once it is answered: a few texts, when most of a history is
+		// the backlog, and many readings wait here with theirs
+		var own map[[32]byte]bool
+		old := func(k [32]byte) bool {
+			if answered {
+				return lenient && !own[k]
+			}
+			return backlog[k]
+		}
 		// pick is what the model reads next of what is left: before the
 		// answer, what the request adds that there is time for; after
 		// it, the rest (of a Bounded request's backlog, backlogCap)
 		pick := func() []unit {
-			left = b.missing(texts, miss, got, seen, left[:0])
+			if seen == nil {
+				seen = map[[32]byte]bool{}
+			}
+			left = b.missing(miss, got, seen, left[:0])
 			keep := left[:0]
 			for _, u := range left {
 				switch {
 				case !early:
 				case !answered:
-					if backlog[u.k] || skip[u.k] {
+					if old(u.k) || skip[u.k] {
 						continue
 					}
 				case lenient:
-					if backlog[u.k] && read >= backlogCap {
+					if old(u.k) && read >= backlogCap {
 						continue
 					}
 				}
@@ -352,10 +379,33 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 						SayUnread(ctx)
 					}
 					if err != nil {
-						err = &Partial{Missing: len(miss), Of: len(texts), Err: err}
+						err = &Partial{Missing: len(miss), Of: len(out), Err: err}
 					}
 					answer(result{slices.Clone(out), err})
-					rctx = after
+					// many requests wait here at once, up to until, for
+					// one model: none keeps its body, its ctx's values or
+					// the texts the model has read (keepLater)
+					rctx = context.Background()
+					if bounded {
+						var stop context.CancelFunc
+						rctx, stop = context.WithDeadline(rctx, until)
+						defer stop()
+					}
+					ctx = rctx
+					b.keepLater(miss)
+					defer func() { b.letGo(miss) }()
+					// nor lists of what it asked: out was for the answer,
+					// and what is left is told by miss alone, with own for
+					// what counts towards backlogCap
+					if lenient {
+						own = map[[32]byte]bool{}
+						for _, u := range b.missing(miss, got, seen, left[:0]) {
+							if !backlog[u.k] {
+								own[u.k] = true
+							}
+						}
+					}
+					out, backlog, skip, latest = nil, nil, nil, time.Time{}
 					units = pick()
 				}
 			}
@@ -363,7 +413,7 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 				if answered {
 					break // a Bounded request's backlog past its cap
 				}
-				miss = b.still(texts, miss, got, out)
+				miss = b.still(miss, got, out)
 				continue
 			}
 			// the turn is given back between chunks: a request waiting
@@ -382,6 +432,11 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 			tctx, stop := rctx, context.CancelFunc(func() {})
 			if !latest.IsZero() {
 				tctx, stop = context.WithDeadline(rctx, latest)
+			}
+			if answered {
+				// many readings wait here at once: what to read is
+				// listed again once it is this one's turn
+				units, left, seen = nil, nil, nil
 			}
 			queued.Store(true)
 			took := b.takeTurn(tctx, n, answered, give)
@@ -408,7 +463,7 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 			}
 			// read again: the requests before this one in turn had most
 			// of a history in common with it, and asked already
-			if miss = b.still(texts, miss, got, out); len(miss) == 0 {
+			if miss = b.still(miss, got, out); len(miss) == 0 {
 				break
 			}
 			if units = pick(); len(units) == 0 {
@@ -426,7 +481,7 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 						return
 					}
 				}
-				miss = b.still(texts, miss, got, out)
+				miss = b.still(miss, got, out)
 				continue
 			}
 			began := time.Now()
@@ -440,7 +495,7 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 			b.cache.mu.Lock()
 			for _, p := range parts[0] {
 				k := textSum(p.s)
-				if backlog[k] {
+				if old(k) {
 					read += len(p.s)
 				}
 				got[k] = spread(p.s, within(found[0], p.at, p.at+len(p.s)))
@@ -449,14 +504,14 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 			b.cache.mu.Unlock()
 			release()
 			b.saveSoon()
-			miss = b.still(texts, miss, got, out)
+			miss = b.still(miss, got, out)
 		}
 		answer(result{out, nil})
-	}(slices.Clone(out), slices.Clone(miss))
+	}(ctx, slices.Clone(out), slices.Clone(miss))
 	select {
 	case r := <-done:
 		if r.err == errWaitEnded {
-			return b.partial(ctx, texts, miss, out)
+			return b.partial(ctx, miss, out)
 		}
 		return r.out, r.err
 	case <-ctx.Done():
@@ -466,7 +521,7 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 				return r.out, r.err
 			}
 		}
-		return b.partial(ctx, texts, miss, out)
+		return b.partial(ctx, miss, out)
 	}
 }
 
@@ -486,25 +541,78 @@ func classifySafely(classify func([]string) ([][]redact.Found, error), texts []s
 	return classify(texts)
 }
 
-// still is which of texts' miss are still missing, with got (this
-// call's answers) and what others' requests found meanwhile; out gets
-// what is known of the rest. What is left is kept in miss's own memory.
-func (b *backend) still(texts []string, miss []unread, got map[[32]byte][]redact.Found, out [][]redact.Found) []unread {
+// keepLater keeps miss for a reading that goes on after its request was
+// answered. Each text is one copy however many readings wait for it, and
+// each of them has a pointer to it alone. An agent sends its whole history
+// on every turn, and each turn's reading waits for the same texts of it:
+// with 16 conversations going, each kept a copy of all of its own, and
+// then a list of where each text was, its hash and its pieces. still lets
+// go of a text once it is read, and letGo of what a reading leaves.
+func (b *backend) keepLater(miss []*unread) {
+	b.cache.mu.Lock()
+	defer b.cache.mu.Unlock()
+	if b.later == nil {
+		b.later = make(map[uint64]*unread, len(miss))
+	}
+	for i, u := range miss {
+		at := u.at()
+		l := b.later[at]
+		if l == nil {
+			l = u
+			b.later[at] = l
+		} else if l.k != u.k {
+			l = u // another text whose hash starts alike: a copy of its own
+		}
+		l.waiting++
+		miss[i] = l
+	}
+}
+
+// letGo ends keepLater for miss.
+func (b *backend) letGo(miss []*unread) {
+	b.cache.mu.Lock()
+	defer b.cache.mu.Unlock()
+	for _, u := range miss {
+		b.letGoOf(u)
+	}
+}
+
+// letGoOf is letGo for one text; b.cache.mu is held.
+func (b *backend) letGoOf(u *unread) {
+	if u.waiting--; u.waiting > 0 {
+		return
+	}
+	if at := u.at(); b.later[at] == u {
+		delete(b.later, at)
+	}
+	if len(b.later) == 0 {
+		b.later = nil // a map keeps the room of the most it ever held
+	}
+}
+
+// still is which of miss are still missing, with got (this call's
+// answers) and what others' requests found meanwhile; out gets what is
+// known of the rest. A reading after the answer (keepLater) has no out,
+// and lets go of the rest. What is left is kept in miss's own memory.
+func (b *backend) still(miss []*unread, got map[[32]byte][]redact.Found, out [][]redact.Found) []*unread {
 	left := miss[:0]
 	b.cache.mu.Lock()
 	defer b.cache.mu.Unlock()
 	for _, u := range miss {
-		t := texts[u.i]
-		fs, ok := b.have(t, u.k, got)
+		fs, ok := b.have(u.s, u.k, got)
 		if !ok {
-			fs, ok = b.joined(t, &u, got)
+			fs, ok = b.joined(u, got)
 		}
-		if ok {
+		switch {
+		case !ok:
+			left = append(left, u)
+		case out != nil:
 			out[u.i] = fs
-			continue
+		default:
+			b.letGoOf(u)
 		}
-		left = append(left, u)
 	}
+	clear(miss[len(left):]) // the texts read aren't held by the list
 	return left
 }
 
@@ -681,11 +789,11 @@ func (p *Partial) Error() string {
 
 func (p *Partial) Unwrap() error { return p.Err }
 
-// partial is what is known of texts now that ctx ended, and a Partial
+// partial is what is known of the texts now that ctx ended, and a Partial
 // that says how much isn't: out and miss are what known said of them.
-func (b *backend) partial(ctx context.Context, texts []string, miss []unread, out [][]redact.Found) ([][]redact.Found, error) {
-	miss = b.still(texts, miss, nil, out)
-	return out, &Partial{Missing: len(miss), Of: len(texts), Err: waitErr(ctx)}
+func (b *backend) partial(ctx context.Context, miss []*unread, out [][]redact.Found) ([][]redact.Found, error) {
+	miss = b.still(miss, nil, out)
+	return out, &Partial{Missing: len(miss), Of: len(out), Err: waitErr(ctx)}
 }
 
 // takeTurn waits for the model's turn while ctx lives, counted as
@@ -859,16 +967,25 @@ func textSum(s string) [32]byte {
 	return sha256.Sum256(unsafe.Slice(unsafe.StringData(s), len(s)))
 }
 
-// unread is a text neither got nor the cache knows whole: its place in
+// unread is a text neither got nor the cache knows whole: it, its place in
 // the request's texts, its hash, and the pieces the model reads it in
 // when it is too long for one read. It is hashed and cut once a request:
 // each look at what is left hashed and cut all of it again, five or more
 // times before the model read a word, then three times a chunk.
+// All but ps and waiting stay as they were made: a request and the
+// readings after it have the same ones.
 type unread struct {
-	i  int
-	k  [32]byte
-	ps []piece
+	s string
+	i int32
+	// waiting is how many readings after their answers have it
+	// (keepLater); guarded by cache.mu
+	waiting int32
+	k       [32]byte
+	ps      []piece // hashed under cache.mu
 }
+
+// at is u's place in backend.later.
+func (u *unread) at() uint64 { return binary.LittleEndian.Uint64(u.k[:]) }
 
 // piece is a part of a long text, hashed (sum) when first asked for.
 type piece struct {
@@ -895,20 +1012,25 @@ type unit struct {
 // cache, and which texts it isn't. A text kept whole is taken as it is;
 // a long one is put together from its pieces, once all of them are known,
 // and kept whole then too.
-func (b *backend) known(texts []string, got map[[32]byte][]redact.Found) (out [][]redact.Found, miss []unread) {
+func (b *backend) known(texts []string, got map[[32]byte][]redact.Found) (out [][]redact.Found, miss []*unread) {
 	out = make([][]redact.Found, len(texts))
 	b.cache.mu.Lock()
 	defer b.cache.mu.Unlock()
 	for i, t := range texts {
-		u := unread{i: i, k: textSum(t)}
-		fs, ok := b.have(t, u.k, got)
-		if !ok && len(t) > b.size() {
+		k := textSum(t)
+		fs, ok := b.have(t, k, got)
+		if ok {
+			out[i] = fs
+			continue
+		}
+		u := &unread{s: t, i: int32(i), k: k}
+		if len(t) > b.size() {
 			cs := cut(t, b.size())
 			u.ps = make([]piece, len(cs))
 			for j, c := range cs {
 				u.ps[j].span = c
 			}
-			fs, ok = b.joined(t, &u, got)
+			fs, ok = b.joined(u, got)
 		}
 		if !ok {
 			miss = append(miss, u)
@@ -931,12 +1053,13 @@ func (b *backend) have(s string, k [32]byte, got map[[32]byte][]redact.Found) ([
 	return nil, false
 }
 
-// joined is what is known of t, the text u is, from its pieces, once all
-// of them are known: it is kept whole then. b.cache.mu is held.
-func (b *backend) joined(t string, u *unread, got map[[32]byte][]redact.Found) ([]redact.Found, bool) {
+// joined is what is known of u from its pieces, once all of them are
+// known: it is kept whole then. b.cache.mu is held.
+func (b *backend) joined(u *unread, got map[[32]byte][]redact.Found) ([]redact.Found, bool) {
 	if u.ps == nil {
 		return nil, false
 	}
+	t := u.s
 	var all []redact.Found
 	for j := range u.ps {
 		p := &u.ps[j]
@@ -1154,12 +1277,12 @@ func merge(fs []redact.Found) []redact.Found {
 	return out
 }
 
-// missing are what of texts' miss neither got nor the cache has, to ask
+// missing are what of miss neither got nor the cache has, to ask
 // the model about: the texts whole, and the long ones' pieces, each once,
 // the last text's first: an agent's history is oldest first, and what is
 // new in a request is at its end. They are appended to out; seen is
 // emptied and used for which are there already.
-func (b *backend) missing(texts []string, miss []unread, got map[[32]byte][]redact.Found, seen map[[32]byte]bool, out []unit) []unit {
+func (b *backend) missing(miss []*unread, got map[[32]byte][]redact.Found, seen map[[32]byte]bool, out []unit) []unit {
 	clear(seen)
 	b.cache.mu.Lock()
 	defer b.cache.mu.Unlock()
@@ -1173,8 +1296,8 @@ func (b *backend) missing(texts []string, miss []unread, got map[[32]byte][]reda
 		}
 	}
 	for j := len(miss) - 1; j >= 0; j-- {
-		u := &miss[j]
-		t := texts[u.i]
+		u := miss[j]
+		t := u.s
 		if u.ps == nil {
 			ask(t, u.k)
 			continue
@@ -1239,20 +1362,41 @@ func within(fs []redact.Found, a, b int) []redact.Found {
 	return out
 }
 
+// foundMax is how many texts, and pieces of long ones, each model's cache
+// holds the finds of. It has to hold every text of the conversations going
+// on at once: redact asks about all of them again every ten minutes
+// (cleanFor), one conversation after another, so once they don't fit, what
+// was dropped is what is asked for next. Eight agents near a million tokens
+// each (3.5 MB a request) are 27,000 entries, measured. With room for
+// 20,000, which this was, a conversation's whole history was unread again
+// from one such walk to the next: 27% of all the model read then was text
+// it had read before, and 64% where the user turned the model on, which
+// reads all of a request. 50,000 is fourteen such agents. Full, the cache
+// is 2.7 MB beside the finds (TestFullCacheObjects).
+const foundMax = 50000
+
 // cache keeps what was found in the texts seen last, by their hashes.
-var cache = newLRU(20000)
+var cache = newLRU(foundMax)
 
 type lru struct {
 	mu  sync.Mutex
 	max int
 	// slots hold the entries, newest to oldest through prev and next (at
-	// head and tail), and m has each hash's slot. A list of its own
-	// object per entry, and a map of pointers to them, gave the GC two
-	// objects an entry to mark and the map to scan, ~40,000 objects for
-	// a full cache; a slot is a place in one slice, and m holds no
-	// pointers at all.
-	slots      []slot
-	m          map[[32]byte]int32
+	// head and tail). A list of its own object per entry, and a map of
+	// pointers to them, gave the GC two objects an entry to mark and the
+	// map to scan, ~40,000 objects for a full cache; a slot is a place in
+	// a page, and pages hold no pointers at all. A page is made once the
+	// one before is full: nothing is copied and at most one is part empty.
+	slots []*slotPage
+	n     int32 // how many slots hold an entry, the first n
+	// at finds a hash's slot: an open table of slot numbers, one more
+	// than each, 0 for none, that looks at the hashes in the slots. A map
+	// held every hash a second time. Its length is a power of two.
+	at []int32
+	// finds are the spans of the entries that have any, by slot.find less
+	// one; none is the places in it that are free.
+	finds      [][]redact.Found
+	none       []int32
 	head, tail int32 // the newest and oldest slot, -1 with none
 	// fresh is what put learned since the cache file was last written,
 	// all the next write adds to the file (saveCache); lost is that more
@@ -1260,6 +1404,13 @@ type lru struct {
 	// written instead.
 	fresh map[[32]byte]struct{}
 	lost  bool
+	// filed is how many entries the cache file holds, and where is about
+	// how many it held before each slot's entry was last written, in
+	// steps of c.step(). Only the file's last max are read at the next
+	// start, whatever was in use: one asked for again that is getting far
+	// from the end is written once more (get).
+	filed int
+	where []uint8
 }
 
 type entry struct {
@@ -1267,41 +1418,134 @@ type entry struct {
 	fs []redact.Found
 }
 
-// slot is an entry in the cache, and the slots of the entries used just
-// before (prev) and after (next) it, -1 at either end.
+// slot is an entry in the cache: its hash, its spans (lru.finds), and the
+// slots of the entries used just before (prev) and after (next) it, -1 at
+// either end.
 type slot struct {
-	entry
+	k          [32]byte
+	find       int32
 	prev, next int32
 }
 
-func newLRU(n int) *lru { return &lru{max: n, m: map[[32]byte]int32{}, head: -1, tail: -1} }
+const slotsAPage = 512
+
+type slotPage [slotsAPage]slot
+
+func newLRU(n int) *lru { return &lru{max: n, head: -1, tail: -1} }
 
 // len is how many entries c holds.
-func (c *lru) len() int { return len(c.m) }
+func (c *lru) len() int { return int(c.n) }
+
+// slot is slot i.
+func (c *lru) slot(i int32) *slot { return &c.slots[i/slotsAPage][i%slotsAPage] }
+
+// home is where the search for k starts in c.at: k is a hash, any bits of
+// it will do.
+func (c *lru) home(k *[32]byte) uint32 {
+	return binary.LittleEndian.Uint32(k[:]) & uint32(len(c.at)-1)
+}
+
+// find is k's slot, and false when c has none.
+func (c *lru) find(k [32]byte) (int32, bool) {
+	if len(c.at) == 0 {
+		return 0, false
+	}
+	for p := c.home(&k); ; p = (p + 1) & uint32(len(c.at)-1) {
+		i := c.at[p] - 1
+		if i < 0 {
+			return 0, false
+		}
+		if c.slot(i).k == k {
+			return i, true
+		}
+	}
+}
+
+// index puts slot i, whose hash is in none, in c.at.
+func (c *lru) index(i int32) {
+	p := c.home(&c.slot(i).k)
+	for c.at[p] != 0 {
+		p = (p + 1) & uint32(len(c.at)-1)
+	}
+	c.at[p] = i + 1
+}
+
+// unindex takes slot i out of c.at, and moves what was put past it back,
+// so that no search ends before what it looks for.
+func (c *lru) unindex(i int32) {
+	mask := uint32(len(c.at) - 1)
+	p := c.home(&c.slot(i).k)
+	for c.at[p] != i+1 {
+		p = (p + 1) & mask
+	}
+	for q := (p + 1) & mask; c.at[q] != 0; q = (q + 1) & mask {
+		// what is at q may move to p unless its search starts after p
+		if h := c.home(&c.slot(c.at[q] - 1).k); (q-h)&mask >= (q-p)&mask {
+			c.at[p] = c.at[q]
+			p = q
+		}
+	}
+	c.at[p] = 0
+}
+
+// foundIn are slot s's spans.
+func (c *lru) foundIn(s *slot) []redact.Found {
+	if s.find == 0 {
+		return nil
+	}
+	return c.finds[s.find-1]
+}
+
+// setFound makes fs slot s's spans.
+func (c *lru) setFound(s *slot, fs []redact.Found) {
+	switch {
+	case len(fs) == 0:
+		if s.find != 0 {
+			c.finds[s.find-1] = nil
+			c.none = append(c.none, s.find)
+			s.find = 0
+		}
+	case s.find != 0:
+		c.finds[s.find-1] = fs
+	case len(c.none) > 0:
+		s.find = c.none[len(c.none)-1]
+		c.none = c.none[:len(c.none)-1]
+		c.finds[s.find-1] = fs
+	default:
+		c.finds = append(c.finds, fs)
+		s.find = int32(len(c.finds))
+	}
+}
+
+// entry is what slot i holds.
+func (c *lru) entry(i int32) entry {
+	s := c.slot(i)
+	return entry{s.k, c.foundIn(s)}
+}
 
 // reset forgets every entry.
 func (c *lru) reset() {
-	c.slots, c.head, c.tail = nil, -1, -1
-	clear(c.m)
+	c.slots, c.at, c.finds, c.none, c.where = nil, nil, nil, nil, nil
+	c.n, c.head, c.tail, c.filed = 0, -1, -1, 0
 }
 
 // oldestFirst calls f with each entry, from the one used longest ago.
-func (c *lru) oldestFirst(f func(*entry)) {
-	for i := c.tail; i >= 0; i = c.slots[i].prev {
-		f(&c.slots[i].entry)
+func (c *lru) oldestFirst(f func(entry)) {
+	for i := c.tail; i >= 0; i = c.slot(i).prev {
+		f(c.entry(i))
 	}
 }
 
 // unlink takes slot i out of the order.
 func (c *lru) unlink(i int32) {
-	s := &c.slots[i]
+	s := c.slot(i)
 	if s.prev >= 0 {
-		c.slots[s.prev].next = s.next
+		c.slot(s.prev).next = s.next
 	} else {
 		c.head = s.next
 	}
 	if s.next >= 0 {
-		c.slots[s.next].prev = s.prev
+		c.slot(s.next).prev = s.prev
 	} else {
 		c.tail = s.prev
 	}
@@ -1309,10 +1553,10 @@ func (c *lru) unlink(i int32) {
 
 // toFront makes slot i, out of the order, the newest.
 func (c *lru) toFront(i int32) {
-	s := &c.slots[i]
+	s := c.slot(i)
 	s.prev, s.next = -1, c.head
 	if c.head >= 0 {
-		c.slots[c.head].prev = i
+		c.slot(c.head).prev = i
 	}
 	c.head = i
 	if c.tail < 0 {
@@ -1336,7 +1580,7 @@ func (c *lru) learnt(k [32]byte) {
 }
 
 func (c *lru) get(k [32]byte) ([]redact.Found, bool) {
-	i, ok := c.m[k]
+	i, ok := c.find(k)
 	if !ok {
 		return nil, false
 	}
@@ -1344,44 +1588,77 @@ func (c *lru) get(k [32]byte) ([]redact.Found, bool) {
 		c.unlink(i)
 		c.toFront(i)
 	}
-	return c.slots[i].fs, true
+	if c.filed-int(c.where[i])*c.step() > c.max/2 {
+		c.learnt(k)
+		c.where[i] = c.end()
+	}
+	return c.foundIn(c.slot(i)), true
+}
+
+// step is how many of the file's entries one step of where is: a byte
+// tells any place in it, and it holds half as many again as c does at most
+// (roomFor).
+func (c *lru) step() int { return c.max*3/2/math.MaxUint8 + 1 }
+
+// end is where for an entry written after all the file holds.
+func (c *lru) end() uint8 { return uint8(min(c.filed/c.step(), math.MaxUint8)) }
+
+// filedWhole notes that the file is what c holds, oldest first.
+func (c *lru) filedWhole() {
+	c.filed = 0
+	for i := c.tail; i >= 0; i = c.slot(i).prev {
+		c.where[i] = c.end()
+		c.filed++
+	}
 }
 
 func (c *lru) put(k [32]byte, fs []redact.Found) {
-	if i, ok := c.m[k]; ok {
-		if !slices.Equal(c.slots[i].fs, fs) {
-			c.learnt(k)
-		}
-	} else {
-		c.learnt(k)
+	if i, ok := c.find(k); ok && slices.Equal(c.foundIn(c.slot(i)), fs) {
+		c.get(k) // nothing learnt: used once more
+		return
 	}
+	c.learnt(k)
 	c.place(k, fs)
 }
 
 // place is put for what the cache file holds already (loadCache).
 func (c *lru) place(k [32]byte, fs []redact.Found) {
-	if i, ok := c.m[k]; ok {
+	if i, ok := c.find(k); ok {
 		if i != c.head {
 			c.unlink(i)
 			c.toFront(i)
 		}
-		c.slots[i].fs = fs
+		c.setFound(c.slot(i), fs)
+		c.where[i] = c.end()
 		return
 	}
 	if c.max <= 0 {
 		return
 	}
 	var i int32
-	if len(c.slots) < c.max {
-		i = int32(len(c.slots))
-		c.slots = append(c.slots, slot{})
+	if c.len() < c.max {
+		i = c.n
+		if c.n++; int(c.n) > len(c.slots)*slotsAPage {
+			c.slots = append(c.slots, new(slotPage))
+			c.where = append(c.where, make([]uint8, slotsAPage)...)
+		}
+		// at most 7 places in 8 are taken, so that a search is short
+		if int(c.n) > len(c.at)/8*7 {
+			c.at = make([]int32, max(64, 2*len(c.at)))
+			for j := range i {
+				c.index(j)
+			}
+		}
 	} else {
 		// full: the oldest entry's slot is the new one's
 		i = c.tail
 		c.unlink(i)
-		delete(c.m, c.slots[i].k)
+		c.unindex(i)
 	}
-	c.slots[i].entry = entry{k, fs}
+	s := c.slot(i)
+	s.k = k
+	c.setFound(s, fs)
+	c.where[i] = c.end()
 	c.toFront(i)
-	c.m[k] = i
+	c.index(i)
 }

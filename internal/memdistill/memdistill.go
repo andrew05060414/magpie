@@ -297,7 +297,7 @@ func since(days int, t time.Time) time.Time {
 // on an update. Such an agent starts as learning itself does, with the
 // last Back, whatever range was picked before it; picking a range, or
 // switching off and on, after it takes the older ones too.
-var later = []string{"dsh"}
+var later = []string{"dsh", "cline", "droid", "alma"}
 
 // start is reading switched on, or a range picked, now: every agent
 // readable is looked back on as far as the range says.
@@ -626,6 +626,7 @@ func reread(s *State) {
 const hops = 20
 
 func run(ctx context.Context, st State, model, effort string, complete Complete, limit int) (ran, error) {
+	ctx = WithRound(ctx)
 	r := ran{done: map[string]time.Time{}}
 	ss, oldest, keys := due(st, now())
 	r.oldest, r.listed = oldest, keys

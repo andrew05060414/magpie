@@ -380,7 +380,7 @@ func (o Options) coversUnsourcedKind(kind string) bool {
 // model's score and secret checks.
 func (o Options) pickKnown(s string, i int, k knownValue, srcs []knownSource, sourced bool) (knownPick, bool) {
 	if !sourced {
-		if !o.coversUnsourcedKind(k.kind) {
+		if !o.coversUnsourcedKind(k.kind) || k.kind == "PASSWORD" && !passwordAt(s, i, i+len(k.v)) {
 			return knownPick{}, false
 		}
 		by := knownByUnknown
@@ -404,6 +404,11 @@ func (o Options) pickKnown(s string, i int, k knownValue, srcs []knownSource, so
 			active = o.coversModelSource(s, i, k, src)
 		}
 		if !active {
+			continue
+		}
+		// Discard an old false hit before ranking: another finder may
+		// explicitly mask this same value under a different label.
+		if src.kind == "PASSWORD" && src.by != knownByYours && src.by != knownByPlugin && !passwordAt(s, i, i+len(k.v)) {
 			continue
 		}
 		p := knownPick{v: k.v, kind: src.kind, cat: src.cat, rank: o.knownRank(src.kind), by: src.by, score: src.score}
@@ -436,6 +441,11 @@ func (o Options) coversModelSource(s string, i int, k knownValue, src knownSourc
 		// value, or by a magpie before codeName took it) went as
 		// {{SECRET_…}} wherever the user wrote it after (Eiv92wa
 		// on X)
+		return false
+	}
+	if sc < ruleFound && src.kind == "SECRET" && fileMode(k.v) {
+		// a listing's mode, as modelTakes lets go: a magpie before it
+		// had drwxr-xr-x@ masked in every ls -la (DeepStock, #11458)
 		return false
 	}
 	return true
@@ -605,6 +615,9 @@ func knownSpans(s string, o Options) []span {
 				if scored && sc < ruleFound && k.kind == "SECRET" && codeName(k.v) && !credentialAt(s, i) {
 					continue
 				}
+				if scored && sc < ruleFound && k.kind == "SECRET" && fileMode(k.v) {
+					continue
+				}
 			}
 			if best != nil && len(k.v) <= len(best.v) || !standsAlone(pick.kind, s, i, i+len(k.v)) {
 				continue
@@ -637,7 +650,7 @@ func knownSpans(s string, o Options) []span {
 // the user's took are also in the middle of a hash).
 func standsAlone(kind, s string, a, b int) bool {
 	before, after := byte(0), byte(0)
-	if a > 0 {
+	if a > 0 && !afterEscape(s, a) {
 		before = s[a-1]
 	}
 	if b < len(s) {
@@ -728,9 +741,8 @@ var sentMemo struct {
 }
 
 // sentKey is the first half of a text's keyed hash. 128 bits keep the
-// texts remembered (2^18 at most) apart as well as 256 do, and a text is
-// held in 20 bytes of a map where it took 56: a live magpie's 51,928
-// texts held 5.8 MB, 1.9 MB this way (BenchmarkSentHeld).
+// texts remembered (2^18 at most) apart as well as 256 do, and a text
+// with nothing masked is held in those 16 bytes and no more (hashTable).
 type sentKey [16]byte
 
 // sentPlace is a span as the memo keeps it: 24 bytes where a span is 64,
@@ -774,7 +786,7 @@ func sentName(name string) (uint16, bool) {
 // places[at[v-1]:at[v]], every text's in one slice: no slice of its own a
 // text, and no map value of a slice's 24 bytes.
 type sentGen struct {
-	texts  map[sentKey]uint32
+	texts  hashTable
 	at     []uint32
 	places []sentPlace
 }
@@ -782,7 +794,7 @@ type sentGen struct {
 // get is k's places: false when k is not in g; none for a text with
 // nothing masked. They are g's own, not to be written.
 func (g *sentGen) get(k sentKey) ([]sentPlace, bool) {
-	v, ok := g.texts[k]
+	v, ok := g.texts.get(k)
 	return g.placesOf(v), ok
 }
 
@@ -796,23 +808,28 @@ func (g *sentGen) placesOf(v uint32) []sentPlace {
 
 // put remembers k's places, copied; false when g has no room for them.
 func (g *sentGen) put(k sentKey, pl []sentPlace) bool {
-	if g.texts == nil {
-		g.texts = make(map[sentKey]uint32)
+	v, ok := g.keep(pl)
+	if ok {
+		g.texts.put(k, v)
 	}
+	return ok
+}
+
+// keep copies the places of a text and gives its value; false when g has
+// no room for them.
+func (g *sentGen) keep(pl []sentPlace) (uint32, bool) {
 	if len(pl) == 0 {
-		g.texts[k] = 0
-		return true
+		return 0, true
 	}
 	if uint64(len(g.places))+uint64(len(pl)) > math.MaxUint32 || len(g.at) >= math.MaxUint32 {
-		return false
+		return 0, false
 	}
 	if len(g.at) == 0 {
 		g.at = append(g.at, 0)
 	}
 	g.places = append(g.places, pl...)
 	g.at = append(g.at, uint32(len(g.places)))
-	g.texts[k] = uint32(len(g.at) - 1)
-	return true
+	return uint32(len(g.at) - 1), true
 }
 
 // sentPlaces is sp as the memo keeps it; false when a span can't be kept
@@ -1190,8 +1207,9 @@ func sentSpans(what byte, s string, o Options, find func() []span) []span {
 // sentAdd is called with sentMemo held. Two generations, as scrubMemo
 // keeps: when the newer is full it becomes the older.
 func sentAdd(k sentKey, pl []sentPlace) bool {
-	if sentMemo.cur.texts == nil || len(sentMemo.cur.texts) >= sentEntries {
-		sentMemo.old, sentMemo.cur = sentMemo.cur, sentGen{texts: make(map[sentKey]uint32)}
+	if sentMemo.cur.texts.len() >= sentEntries {
+		sentMemo.cur.texts.done()
+		sentMemo.old, sentMemo.cur = sentMemo.cur, sentGen{}
 	}
 	return sentMemo.cur.put(k, pl)
 }

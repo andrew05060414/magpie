@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/tidwall/gjson"
+
+	"github.com/yetone/magpie/internal/shelf"
 )
 
 // An assistant message in a Responses reply says its phase, as OpenAI's
@@ -29,7 +32,8 @@ const (
 )
 
 // heldMost is how many events may wait behind a message whose phase isn't
-// known yet; past it they go on, and the message without a phase.
+// known yet; past it, or past eventMost bytes of them, they go on, and the
+// message without a phase.
 const heldMost = 512
 
 // unphased reports whether an output item is an assistant message with no
@@ -111,8 +115,11 @@ type phaseTidy struct {
 	held [][]byte // events waiting on the first's message's phase
 	// heldAt is where the held message is in the reply
 	heldAt place
-	// added is every item added so far that isn't reasoning, in order
-	added []place
+	// heldSize is the bytes of held
+	heldSize int
+	// added is every item added so far that isn't reasoning
+	added  addedItems
+	places *relayPlaces
 }
 
 // place is where an output item is in a reply: its output_index (-1
@@ -130,41 +137,78 @@ func placeOf(data []byte) place {
 	return at
 }
 
-// before reports whether the item at a comes before the item at b in the
-// reply: by output_index where both have one, else by which was added
-// first. ok is false when neither says.
-func (t *phaseTidy) before(a, b place) (yes, ok bool) {
-	if a.index >= 0 && b.index >= 0 {
-		return a.index < b.index, true
-	}
-	ai, bi := -1, -1
-	for i, at := range t.added {
-		if a.id != "" && at.id == a.id && ai < 0 {
-			ai = i
-		}
-		if b.id != "" && at.id == b.id && bi < 0 {
-			bi = i
-		}
-	}
-	if ai < 0 || bi < 0 {
-		return false, false
-	}
-	return ai < bi, true
+// addedItems is what is asked of a reply's items in the order they were
+// added, answered without going through them: a reply may have a hundred
+// thousand, and each message done asks.
+type addedItems struct {
+	n int
+	// first is the place in the order each id was first added at
+	first map[string]int
+	// top is the item furthest on by output_index, and next the furthest of
+	// those with another id than it has
+	top, next place
+	// newest is the last of first, and bare the last of it among the items
+	// whose event gave no output_index
+	newest, bare int
 }
 
-// addedAfter reports whether an item that isn't reasoning, after the
-// message at msg in the reply, was added already: the message is then
-// commentary, whatever comes after its done.
-func (t *phaseTidy) addedAfter(msg place) bool {
-	for _, at := range t.added {
-		if msg.id != "" && at.id == msg.id {
-			continue
+// add is at, added after all the others.
+func (a *addedItems) add(at place) {
+	if a.first == nil {
+		a.first = map[string]int{}
+		a.top.index, a.next.index, a.newest, a.bare = -1, -1, -1, -1
+	}
+	if at.id != "" {
+		n, had := a.first[at.id]
+		if !had {
+			// a copy of its own: the event's would keep the event
+			n, at.id = a.n, strings.Clone(at.id)
+			a.first[at.id], a.newest = n, n
 		}
-		if yes, ok := t.before(msg, at); ok && yes {
-			return true
+		if at.index < 0 {
+			a.bare = max(a.bare, n)
 		}
 	}
-	return false
+	a.n++
+	switch {
+	case at.index < 0:
+	case a.top.index < 0 || at.id == a.top.id:
+		a.top = place{index: max(a.top.index, at.index), id: strings.Clone(at.id)}
+	case at.index > a.top.index:
+		a.top, a.next = place{index: at.index, id: strings.Clone(at.id)}, a.top
+	case at.index > a.next.index:
+		a.next = place{index: at.index, id: strings.Clone(at.id)}
+	}
+}
+
+// before reports whether the item at x comes before the item at y in the
+// reply: by output_index where both have one, else by which was added
+// first. ok is false when neither says.
+func (a *addedItems) before(x, y place) (yes, ok bool) {
+	if x.index >= 0 && y.index >= 0 {
+		return x.index < y.index, true
+	}
+	xn, had := a.first[x.id]
+	yn, has := a.first[y.id]
+	return xn < yn, had && has
+}
+
+// after reports whether an item that isn't reasoning, after the message at
+// msg in the reply, was added already: the message is then commentary,
+// whatever comes after its done.
+func (a *addedItems) after(msg place) bool {
+	if a.n == 0 {
+		return false
+	}
+	at, had := a.first[msg.id]
+	if msg.index < 0 {
+		return had && at < a.newest
+	}
+	far := a.top
+	if msg.id != "" && far.id == msg.id {
+		far = a.next
+	}
+	return msg.index < far.index || had && at < a.bare
 }
 
 func (t *phaseTidy) write(b []byte) []byte {
@@ -275,35 +319,47 @@ const (
 	stageArrayMost  = 256 << 10
 )
 
+// stageStart is what a stage with no array left to take starts in: room
+// for the few events a short reply's stage holds at once, which each of
+// them grew afresh from nothing, a doubling at a time. They are kept apart
+// from the sets, so none is in a long reply's way.
+const stageStart = 4 << 10
+
+var stageStarts = shelf.Of[[stageStart]byte]{New: func() *[stageStart]byte { return new([stageStart]byte) }}
+
 // array is the largest array left in the stage's set, the set taken from
-// the pool when the stage first needs one; nil when none is left.
-func (s *stageBuf) array() []byte {
+// the pool when the stage first needs one; when none is left a start, if
+// the n bytes to be held fit in one, else nil.
+func (s *stageBuf) array(n int) []byte {
 	if s.set == nil {
-		if s.set = takeStageSet(); s.set == nil {
-			return nil
+		s.set = takeStageSet()
+	}
+	if s.set != nil {
+		for i, a := range s.set.a {
+			if a != nil {
+				s.set.a[i] = nil
+				return a
+			}
 		}
 	}
-	for i, a := range s.set.a {
-		if a != nil {
-			s.set.a[i] = nil
-			return a
-		}
+	if n > stageStart {
+		return nil
 	}
-	return nil
+	return stageStarts.Get()[:0]
 }
 
 // add puts p after what is held, and is what is held.
 func (s *stageBuf) add(p []byte) []byte {
 	if s.gone > 0 {
 		if s.spare == nil {
-			s.spare = s.array()
+			s.spare = s.array(len(s.b) - s.gone + len(p))
 		}
 		next := append(append(s.spare[:0], s.b[s.gone:]...), p...)
 		s.spare, s.b, s.gone = s.b[:0], next, 0
 		return s.b
 	}
 	if s.b == nil {
-		s.b = s.array()
+		s.b = s.array(len(p))
 	}
 	s.b = append(s.b, p...)
 	return s.b
@@ -340,6 +396,8 @@ func (s *stageBuf) free() {
 		if c := cap(a); c >= stageArrayLeast && c <= stageArrayMost {
 			keep[n] = a[:0]
 			n++
+		} else if c == stageStart {
+			stageStarts.Put((*[stageStart]byte)(a[:stageStart]))
 		}
 	}
 	if set != nil {
@@ -502,14 +560,19 @@ func eventData(ev []byte) []byte {
 
 // withData is ev with its data lines put back as data.
 func withData(ev, data []byte) []byte {
-	var out []byte
 	put := false
 	if bytes.IndexByte(data, '\n') >= 0 {
 		// data of an event that came over several data lines (eventData
 		// joined them): each stays a data line of its own
 		data = bytes.ReplaceAll(data, []byte("\n"), []byte("\ndata: "))
 	}
-	for _, line := range bytes.SplitAfter(ev, []byte("\n")) {
+	out := make([]byte, 0, len(ev)+len("data: ")+len(data))
+	for len(ev) > 0 {
+		line := ev
+		if i := bytes.IndexByte(ev, '\n'); i >= 0 {
+			line = ev[:i+1]
+		}
+		ev = ev[len(line):]
 		body := bytes.TrimRight(line, "\r\n")
 		if bytes.HasPrefix(body, []byte("data:")) {
 			if !put {
@@ -553,10 +616,10 @@ func (t *phaseTidy) event(ev []byte) []byte {
 			}
 			// another message, added before the held one was done
 			at := placeOf(data)
-			if yes, ok := t.before(t.heldAt, at); ok && yes {
+			if yes, ok := t.added.before(t.heldAt, at); ok && yes {
 				return append(t.release(phaseCommentary), t.event(ev)...)
 			}
-			if yes, ok := t.before(at, t.heldAt); ok && yes {
+			if yes, ok := t.added.before(at, t.heldAt); ok && yes {
 				if nb, ok := phasedEvent(data, phaseCommentary); ok {
 					ev = withData(ev, nb)
 				}
@@ -571,18 +634,19 @@ func (t *phaseTidy) event(ev []byte) []byte {
 	switch typ {
 	case "response.output_item.added":
 		if topGet(data, "item").Get("type").String() != "reasoning" {
-			t.added = append(t.added, placeOf(data))
+			t.added.add(placeOf(data))
+			t.places.saw(len(t.added.first))
 		}
 	case "response.output_item.done":
 		if unphasedDone(data) {
 			at := placeOf(data)
-			if t.addedAfter(at) {
+			if t.added.after(at) {
 				if nb, ok := phasedEvent(data, phaseCommentary); ok {
 					return withData(ev, nb)
 				}
 				return ev
 			}
-			t.held, t.heldAt = [][]byte{append([]byte(nil), ev...)}, at
+			t.held, t.heldAt, t.heldSize = [][]byte{append([]byte(nil), ev...)}, at, len(ev)
 			return nil
 		}
 	case "response.completed":
@@ -602,7 +666,8 @@ func unphasedDone(data []byte) bool {
 
 func (t *phaseTidy) hold(ev []byte) []byte {
 	t.held = append(t.held, append([]byte(nil), ev...))
-	if len(t.held) > heldMost {
+	t.heldSize += len(ev)
+	if len(t.held) > heldMost || t.heldSize > eventMost {
 		return t.release("")
 	}
 	return nil

@@ -117,6 +117,17 @@ var schema = map[string]any{
 	},
 }
 
+// instructions is what the server says of itself. An agent that defers a
+// server's tools (Codex 0.180) lists only its name and the first line of
+// this, cut at 250 characters, until the model looks the tool up: with
+// none, "- mcp__magpie_image" was all a model was told, beside Codex's own
+// imagegen skill, which has it say images can't be made when Codex offers
+// no image tool of its own, as on a Free ChatGPT account (xiaoxiaofeihh on
+// X). It leaves an agent's own image tool first: a picture made here costs
+// what the model set in magpie charges.
+const instructions = "Generate and edit images with " + tool + ", and make short videos with " + videoTool + ". " +
+	"Call it when the user asks for an image, photo, illustration, icon or video and you have no built-in tool for it, or when they ask for this one."
+
 type rpc struct {
 	ID     json.RawMessage `json:"id,omitempty"`
 	Method string          `json:"method,omitempty"`
@@ -382,6 +393,7 @@ func (s *server) handle(req rpc) {
 			"protocolVersion": "2025-06-18",
 			"capabilities":    map[string]any{"tools": map[string]any{}},
 			"serverInfo":      map[string]any{"name": "magpie-image", "version": "1"},
+			"instructions":    instructions,
 		}
 	case "ping":
 		result = map[string]any{}
@@ -536,7 +548,14 @@ func (s *server) generate(raw json.RawMessage, used *string, c caller) (string, 
 	// the images themselves, not URLs to fetch: the gateway fetches one a
 	// vendor keeps through the vendor's own proxy, the way it just reached
 	// it (#1576)
+	own, err := gateway.ImageVendorParams(raw)
+	if err != nil {
+		return "", err
+	}
 	req := map[string]any{"prompt": a.Prompt, "n": a.N, "response_format": "b64_json"}
+	for k, v := range own {
+		req[k] = v
+	}
 	if strings.TrimSpace(a.Model) != "" {
 		m, err := s.mediaModel(tool, a.Model)
 		if err != nil {
@@ -607,6 +626,7 @@ func (s *server) generate(raw json.RawMessage, used *string, c caller) (string, 
 	// that can't be had is answered by where the vendor keeps it, beside
 	// those saved (#1576)
 	var saved, revised, lost, pixels []string
+	var fetched gateway.AnswerImages
 	for i, d := range out.Data {
 		img, mt := []byte(nil), d.Mime
 		switch {
@@ -617,7 +637,7 @@ func (s *server) generate(raw json.RawMessage, used *string, c caller) (string, 
 			}
 			out.Data[i].B64 = ""
 		case d.URL != "":
-			if img, mt, err = gateway.FetchImage(context.Background(), gateway.PublicClient(), d.URL); err != nil {
+			if img, mt, err = fetched.Fetch(context.Background(), gateway.PublicClient(), d.URL); err != nil {
 				lost = append(lost, fmt.Sprintf("image %d was drawn but couldn't be downloaded (%v); the vendor keeps it at %s for a while: download it from there", i+1, err, d.URL))
 				continue
 			}
@@ -936,7 +956,10 @@ func (s *server) call(c caller, method, path string, body []byte) ([]byte, int, 
 
 // callHeaders is call with the answer's headers.
 func (s *server) callHeaders(c caller, method, path string, body []byte) ([]byte, int, http.Header, error) {
-	r, _ := http.NewRequest(method, s.gateway+path, bytes.NewReader(body))
+	r, err := http.NewRequest(method, s.gateway+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, 0, nil, err
+	}
 	if body != nil {
 		r.Header.Set("Content-Type", "application/json")
 	}
@@ -979,8 +1002,15 @@ func (s *server) film(raw json.RawMessage, used *string, c caller) (string, erro
 	if err != nil {
 		return "", err
 	}
+	own, err := gateway.VideoVendorParams(raw)
+	if err != nil {
+		return "", err
+	}
 	project := s.project(c)
 	req := map[string]any{"prompt": a.Prompt}
+	for k, v := range own {
+		req[k] = v
+	}
 	if strings.TrimSpace(a.Model) != "" {
 		m, err := s.mediaModel(videoTool, a.Model)
 		if err != nil {
@@ -1063,6 +1093,9 @@ func (s *server) saveFilm(c caller, project string, v filming, path, prompt stri
 		defer func() { *used = v.Model }()
 	}
 	id, deadline := v.ID, time.Now().Add(videoWait)
+	// generation_result's id is whatever the model wrote: one part of the
+	// path, never another of the gateway's routes
+	film := "/v1/videos/" + url.PathEscape(id)
 	asked := v.Status != ""
 	busy := 0
 	for v.Status != "completed" {
@@ -1080,7 +1113,7 @@ func (s *server) saveFilm(c caller, project string, v filming, path, prompt stri
 			time.Sleep(videoPollEvery)
 		}
 		asked = true
-		data, code, h, err := s.callHeaders(c, http.MethodGet, "/v1/videos/"+id, nil)
+		data, code, h, err := s.callHeaders(c, http.MethodGet, film, nil)
 		if err != nil {
 			return "", err
 		}
@@ -1103,7 +1136,7 @@ func (s *server) saveFilm(c caller, project string, v filming, path, prompt stri
 			v.Model = prev
 		}
 	}
-	mp4, code, err := s.call(c, http.MethodGet, "/v1/videos/"+id+"/content", nil)
+	mp4, code, err := s.call(c, http.MethodGet, film+"/content", nil)
 	if err != nil {
 		return "", err
 	}

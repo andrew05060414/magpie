@@ -130,7 +130,7 @@ func TestAgyCLIQuotaRestsTheModelNotTheAccount(t *testing.T) {
 			}
 			opus, carbon := acct("claude-opus-5-5"), acct("gemini-4-carbon")
 			s := &Server{}
-			r := s.restAfter(opus, http.StatusTooManyRequests, http.Header{}, []byte(`{"type":"error","error":{"type":"rate_limit_error","message":"`+said+`"}}`))
+			r := s.restAfter(&opus, http.StatusTooManyRequests, http.Header{}, []byte(`{"type":"error","error":{"type":"rate_limit_error","message":"`+said+`"}}`))
 			if r.Why != failQuota || r.By != "resets" || r.Key != opus.restID() || r.Model != opus.model {
 				t.Fatalf("rest: %+v", r)
 			}
@@ -157,7 +157,7 @@ func TestAgyCLIQuotaRestsTheModelNotTheAccount(t *testing.T) {
 	} {
 		fresh(t)
 		other := candidate{p: c.p, model: "m", rest: c.p.ID}
-		if r := (&Server{}).restAfter(other, http.StatusTooManyRequests, http.Header{}, []byte(`{"type":"error","error":{"type":"rate_limit_error","message":"`+c.said+`"}}`)); r.Key != other.restKey() {
+		if r := (&Server{}).restAfter(&other, http.StatusTooManyRequests, http.Header{}, []byte(`{"type":"error","error":{"type":"rate_limit_error","message":"`+c.said+`"}}`)); r.Key != other.restKey() {
 			t.Fatalf("%s %q rested %+v, want the account", c.p.ID, c.said, r)
 		}
 	}
@@ -223,7 +223,7 @@ func TestAgyThirdPartyQuotaRestsTheModelUntilItsReset(t *testing.T) {
 			return candidate{p: provider.PluginForTest("agy-cli", "agy-cli"), model: model, rest: "agy-cli"}
 		}
 		opus, gemini := acct("claude-opus-5-5"), acct("gemini-4-carbon")
-		r := (&Server{}).restAfter(opus, http.StatusTooManyRequests, http.Header{}, []byte(`{"type":"error","error":{"type":"rate_limit_error","message":"`+said+`"}}`))
+		r := (&Server{}).restAfter(&opus, http.StatusTooManyRequests, http.Header{}, []byte(`{"type":"error","error":{"type":"rate_limit_error","message":"`+said+`"}}`))
 		if r.Why != failQuota || r.Key != opus.restID() || r.Model != opus.model {
 			t.Fatalf("%q rested %+v, want the model %s", said, r, opus.restID())
 		}
@@ -312,7 +312,7 @@ func TestAgyTUIQuotaRestsTheModelNotTheAccount(t *testing.T) {
 				return candidate{p: provider.PluginForTest("agy-tui", "agy-tui"), model: model, rest: "agy-tui"}
 			}
 			opus, neon := acct("claude-opus-5-5"), acct("gemini-4-neon")
-			r := (&Server{}).restAfter(opus, http.StatusTooManyRequests, http.Header{"Retry-After": {"16913"}}, []byte(`{"type":"error","error":{"type":"rate_limit_error","message":"`+said+`"}}`))
+			r := (&Server{}).restAfter(&opus, http.StatusTooManyRequests, http.Header{"Retry-After": {"16913"}}, []byte(`{"type":"error","error":{"type":"rate_limit_error","message":"`+said+`"}}`))
 			if r.Why != failQuota || r.Key != opus.restID() || r.Model != opus.model {
 				t.Fatalf("rest: %+v, want the model %s", r, opus.restID())
 			}
@@ -329,6 +329,38 @@ func TestAgyTUIQuotaRestsTheModelNotTheAccount(t *testing.T) {
 				t.Fatal("Gemini 4 Neon is answered Opus's 429 from the rest")
 			}
 		})
+	}
+}
+
+// #11935: agy-tui can put a pool notice under the same code as an
+// account out of credit.
+func TestAgyTUIInsufficientQuota(t *testing.T) {
+	fresh(t)
+	opus := candidate{p: provider.PluginForTest("agy-tui", "agy-tui"), model: "claude-opus-5-5", rest: "agy-tui"}
+	neon := opus
+	neon.model = "gemini-4-neon"
+	until := time.Now().Add(72 * time.Hour).Unix()
+	body := []byte(`{"code":"insufficient_quota","message":"agy-tui: Antigravity quota reached: You've reached your Google AI Pro quota limit. (individual quota reached)","resets_at":` + strconv.FormatInt(until, 10) + `}`)
+	r := (&Server{}).restAfter(&opus, 429, nil, body)
+	if r.Why != failQuota || r.Key != opus.restID() || r.Model != opus.model || r.By != "resets" || r.Until.Unix() != until {
+		t.Errorf("Opus rest: %+v, want its own quota until %d", r, until)
+	}
+	if r, ok := restingOf(neon); ok {
+		t.Errorf("Gemini rests with Opus: %+v", r)
+	}
+	if got := failureOf(&opus, 429, []byte(`{"code":"insufficient_quota","message":"Credits exhausted"}`)); got != failCredit {
+		t.Errorf("credits exhausted: %s", got)
+	}
+	// a relay of the account, behind a key, passes the plugin's words on
+	relay := candidate{p: provider.Provider{ID: "relay"}, model: opus.model, rest: "relay"}
+	r = (&Server{}).restAfter(&relay, 429, nil, body)
+	if r.Why != failQuota || r.Model != relay.model || r.Until.Unix() != until {
+		t.Errorf("the relay's rest: %+v, want the model's alone until %d", r, until)
+	}
+	// another vendor's code says nothing of pools
+	plain := []byte(`{"error":{"code":"insufficient_quota","message":"You exceeded your current quota (individual quota reached)"}}`)
+	if got := failureOf(&relay, 429, plain); got != failCredit {
+		t.Errorf("another vendor's code: %s", got)
 	}
 }
 
@@ -402,7 +434,7 @@ func TestAgyPluginRateLimitRestsTheModel(t *testing.T) {
 				return candidate{p: provider.PluginForTest(c.plugin, c.plugin), model: model, rest: c.plugin}
 			}
 			gemini, claude := acct("gemini-3.5-flash"), acct("claude-sonnet-5")
-			r := (&Server{}).restAfter(gemini, http.StatusTooManyRequests, http.Header{}, []byte(`{"type":"error","error":{"type":"rate_limit_error","message":"`+c.said+`"}}`))
+			r := (&Server{}).restAfter(&gemini, http.StatusTooManyRequests, http.Header{}, []byte(`{"type":"error","error":{"type":"rate_limit_error","message":"`+c.said+`"}}`))
 			if r.Key != gemini.restID() || r.Model != gemini.model {
 				t.Fatalf("rest: %+v, want the model %s, not the account", r, gemini.restID())
 			}
@@ -423,7 +455,7 @@ func TestAgyPluginRateLimitRestsTheModel(t *testing.T) {
 	} {
 		fresh(t)
 		c := candidate{p: provider.PluginForTest("agy-tui", "agy-tui"), model: "gemini-3.5-flash", rest: "agy-tui"}
-		if r := (&Server{}).restAfter(c, http.StatusTooManyRequests, http.Header{}, []byte(`{"type":"error","error":{"type":"rate_limit_error","message":"`+said+`"}}`)); r.Key != c.restKey() {
+		if r := (&Server{}).restAfter(&c, http.StatusTooManyRequests, http.Header{}, []byte(`{"type":"error","error":{"type":"rate_limit_error","message":"`+said+`"}}`)); r.Key != c.restKey() {
 			t.Fatalf("%q rested %+v, want the account", said, r)
 		}
 	}
@@ -460,7 +492,7 @@ func TestAgyPluginBareRateLimitRestsTheModel(t *testing.T) {
 			if why := failure(http.StatusTooManyRequests, body); why != failRate {
 				t.Fatalf("failure = %q, want %q", why, failRate)
 			}
-			r := (&Server{}).restAfter(gemini, http.StatusTooManyRequests, http.Header{}, body)
+			r := (&Server{}).restAfter(&gemini, http.StatusTooManyRequests, http.Header{}, body)
 			if r.Why != failRate || r.Key != gemini.restID() || r.Model != gemini.model {
 				t.Fatalf("rest: %+v, want a rate limit's rest of the model %s, not the account", r, gemini.restID())
 			}
@@ -478,7 +510,7 @@ func TestAgyPluginBareRateLimitRestsTheModel(t *testing.T) {
 	fresh(t)
 	key := candidate{p: provider.PluginForTest("relay", "relay"), model: "gemini-3.5-flash", rest: "relay"}
 	body := []byte(`{"error":{"type":"rate_limit_error","message":"Antigravity rate limited (RESOURCE_EXHAUSTED, no reset given)"}}`)
-	if r := (&Server{}).restAfter(key, http.StatusTooManyRequests, http.Header{}, body); r.Key != key.restKey() {
+	if r := (&Server{}).restAfter(&key, http.StatusTooManyRequests, http.Header{}, body); r.Key != key.restKey() {
 		t.Fatalf("a key's own unframed words rested %+v, want the key", r)
 	}
 }

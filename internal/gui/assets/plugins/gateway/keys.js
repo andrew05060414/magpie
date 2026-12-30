@@ -10,6 +10,8 @@ let gatewayAccountNames = {};
 // (LeiWang_2000 on X), for the badges' words
 let gatewayAccountGroups = [];
 let gatewayKeysRead = 0;
+// gatewayKeysLoading is the read of a load on its way, 0 when none is
+let gatewayKeysLoading = 0;
 // gatewayUsageHidden: the header's Hide usage was clicked, so the keys'
 // usage lines (today, this month, in all) are left off and the list reads
 // clean (chen on Discord). Kept in settings.json (gateway-key-usage), so
@@ -58,13 +60,38 @@ async function selectConnectKey(id) {
   if (!key) return;
   try {
     const out = await api("caller-keys/copy-key", { key: id });
-    if (connectKeyID !== id || gatewayKeys?.find((k) => k.id === id) !== key) return;
+    // by its mask: a refresh meanwhile reads the same key into a new list
+    if (connectKeyID !== id || gatewayKeys?.find((k) => k.id === id)?.masked !== key.masked) return;
     connectSecret = { id, secret: out.secret };
     if (view === "gateway") renderConnect();
   } catch (e) { status(t(e.message), "err"); }
 }
+// gatewayHeld: while the mouse or a finger is down on the page, what would
+// draw it again (draw) waits until it is let go. A press and a lift on two
+// different buttons are no click: a list drawn between them, by the window
+// coming back, the providers' poll or what a key has spent, took the click
+// with it, and now and then a key's models menu didn't open (isaac on
+// Discord). A finger's click comes a while after its lift; a press never
+// let go (dragged out of the window) holds nothing for long.
+let gatewayPress = 0;
+const gatewayLater = new Set();
+const gatewayHeld = (draw) => performance.now() - gatewayPress < 5e3 && !!gatewayPress && !!gatewayLater.add(draw);
+document.addEventListener("pointerdown", (e) => {
+  if (e.button === 0 && !e.ctrlKey && e.target.closest?.("#view-gateway")) gatewayPress = performance.now();
+}, true);
+for (const up of ["pointerup", "pointercancel"]) document.addEventListener(up, (e) => {
+  const press = gatewayPress;
+  if (press) setTimeout(() => {
+    if (gatewayPress !== press) return;
+    gatewayPress = 0;
+    const later = [...gatewayLater];
+    gatewayLater.clear();
+    if (view === "gateway" && providers) for (const draw of later) draw();
+  }, e.pointerType === "mouse" ? 0 : 350);
+}, true);
+
 async function loadGatewayKeys() {
-  const read = ++gatewayKeysRead;
+  const read = gatewayKeysLoading = ++gatewayKeysRead;
   try {
     const out = await api("caller-keys");
     if (read !== gatewayKeysRead) return;
@@ -84,6 +111,8 @@ async function loadGatewayKeys() {
     if (gatewayKeys !== null) return status(t(e.message), "err");
     gatewayKeysErr = e.message;
     renderGatewayKeys();
+  } finally {
+    if (gatewayKeysLoading === read) gatewayKeysLoading = 0;
   }
 }
 
@@ -94,9 +123,12 @@ async function loadGatewayKeys() {
 // It runs as the page is drawn again (the window back, a Refresh) and on
 // a timer while the page is in sight; the list is drawn again only when
 // it changed, and not while a key is being added, renamed or its limit
-// edited, nor while an action is on its way.
+// edited, nor while an action is on its way. Nor is it read while a load
+// is: the page opened reads the keys, and is drawn as its providers come
+// in, whose refresh took the load's place, so a list neither could read
+// was said nowhere (#4383).
 async function refreshGatewayKeys() {
-  if (gatewayKeys === null || gatewayKeysBusy) return;
+  if (gatewayKeys === null || gatewayKeysBusy || gatewayKeysLoading) return;
   const read = ++gatewayKeysRead;
   let out;
   try { out = await api("caller-keys"); } catch { return; }
@@ -112,11 +144,17 @@ async function refreshGatewayKeys() {
     hidden === gatewayUsageHidden
   ) return;
   if (gatewayKeyDraft !== null || gatewayLimit !== null || $("#gatewayKeys .rename-in")) return;
+  if (gatewayHeld(refreshGatewayKeys)) return;
+  // Connect's key given a new secret, renamed, switched off or removed
+  // elsewhere (another window, the command line) is read again (#11684)
+  const connect = (list) => { const k = list.find((k) => k.id === connectKeyID); return k && !k.off ? k.name + " " + k.masked : ""; };
+  const moved = connect(keys) !== connect(gatewayKeys);
   gatewayKeys = keys;
   gatewayAccountNames = names;
   gatewayAccountGroups = groups;
   gatewayUsageHidden = hidden;
   renderGatewayKeys();
+  if (moved && view === "gateway" && providers) selectConnectKey(connectKeyID);
 }
 // the timer: only while the Gateway page is in sight, as a look with
 // nothing to do wakes the web content process all the same (#3185), and
@@ -296,6 +334,7 @@ function renderGatewayKeys() {
   const v = $("#view-gateway"), at = v.scrollTop;
   const f = document.activeElement, field = [...box.querySelectorAll(".adding input")].indexOf(f);
   const caret = field < 0 ? [] : [f.selectionStart, f.selectionEnd];
+  const over = box.querySelector(".acc:hover")?.dataset.key;
   box.replaceChildren();
   $("#addGatewayKey").onclick = addGatewayKey;
   $("#accountGroups").onclick = () => gatewayAccountGroupsEditor();
@@ -310,6 +349,9 @@ function renderGatewayKeys() {
   if (gatewayKeyDraft !== null) list.append(gatewayKeyForm());
   else if (!gatewayKeys.length) list.append(el("div", "none", t("No gateway keys yet")));
   const rows = [];
+  // a key's icon (chen on Discord): once one key has one, a key without
+  // shows the plain box, so the names stay in line; till then no row does
+  const icons = gatewayKeys.some((k) => k.icon);
   for (const k of gatewayKeys) {
     const row = el("div", "acc" + (k.off ? " off" : " in-use"));
     rows.push(row);
@@ -321,9 +363,10 @@ function renderGatewayKeys() {
     tick.onclick = () => gatewayKeyAction(k.off ? "on-key" : "off-key", { key: k.id });
     // the copy sits by the key it copies (the owner: stranded among the
     // badges it read as nobody's); Rotate and Remove wait in the row's menu
-    row.append(tick, gatewayRename(k), el("span", "plan mono", k.masked), copyCallerKeyBtn(k), el("span", "grow"), ...gatewayGroupBadge(k), ...(k.browser ? [gatewayBrowserTag()] : k.readOnly ? [gatewayReadOnlyTag()] : k.admin && gatewayKeyCanAdmin(k) ? [gatewayAdminTag(k)] : []), ...(k.memory && gatewayKeyCanAdmin(k) ? [gatewayMemoryTag()] : []), ...(k.library && gatewayKeyCanAdmin(k) ? [gatewayLibraryTag(k)] : []), gatewayModelsBadge(k), ...gatewayKeptOutBadge(k), ...gatewayMCPBadge(k), gatewayQuotasBadge(k), ...(k.browser || k.readOnly ? [] : [gatewayConcurrencyBadge(k), ...gatewaySessionsBadge(k), ...gatewaySkydiveBadge(k), ...gatewayLevelsBadge(k), gatewayTierBadge(k), gatewayRoutingBadge(k), gatewayRedactBadge(k)]), gatewayLimitBadge(k), gatewayKeyMore(k));
+    row.append(tick, ...(icons ? [icon(k.icon || "generic")] : []), gatewayRename(k), el("span", "plan mono", k.masked), copyCallerKeyBtn(k), el("span", "grow"), ...gatewayGroupBadge(k), ...(k.browser ? [gatewayBrowserTag()] : k.readOnly ? [gatewayReadOnlyTag()] : k.admin && gatewayKeyCanAdmin(k) ? [gatewayAdminTag(k)] : []), ...(k.memory && gatewayKeyCanAdmin(k) ? [gatewayMemoryTag()] : []), ...(k.library && gatewayKeyCanAdmin(k) ? [gatewayLibraryTag(k)] : []), ...(k.usage && gatewayKeyCanAdmin(k) ? [gatewayUsageTag()] : []), gatewayModelsBadge(k), ...gatewayKeptOutBadge(k), ...gatewayMCPBadge(k), gatewayQuotasBadge(k), ...(k.browser || k.readOnly ? [] : [gatewayConcurrencyBadge(k), ...gatewaySessionsBadge(k), ...gatewaySkydiveBadge(k), ...gatewayLevelsBadge(k), gatewayTierBadge(k), gatewayRoutingBadge(k), gatewayRedactBadge(k)]), gatewayLimitBadge(k), gatewayKeyMore(k));
     const under = gatewayLimit?.id === k.id ? [gatewayLimitEditor(k)] : [...keyUsed(k).map((u) => gatewayLimitLine(k, u)), ...(gatewayUsageHidden ? [] : gatewaySpendLine(k))];
     if (under.length) row.classList.add("with-limit"), row.append(...under);
+    row.onpointerenter = () => gatewayKeyFit(row);
     list.append(row);
   }
   box.append(list);
@@ -331,6 +374,12 @@ function renderGatewayKeys() {
   const page = gatewayKeyPage();
   if (page) box.append(page);
   if (v.scrollTop !== at) v.scrollTop = at;
+  // drawn again under a pointer that stays still, a row keeps its badges
+  const under = rows.find((r) => r.dataset.key === over);
+  if (under) gatewayKeyFit(under);
+  // nor when the list gets another width there (the window put to the side
+  // by a shortcut, the sidebar folded)
+  new ResizeObserver(() => requestAnimationFrame(() => { const r = list.querySelector(".acc[data-key]:hover"); if (r) gatewayKeyFit(r); })).observe(list);
   const back = field < 0 ? null : list.querySelectorAll(".adding input")[field];
   back?.focus({ preventScroll: true });
   back?.setSelectionRange(...caret);
@@ -410,22 +459,70 @@ function gatewayKeysArrange(list, rows) {
 // the key page (the gateway's /me): where a key's holder, with their key
 // alone, sees what it has used and may use and the setup for their agents
 // (zytszone on X: a department shares one magpie, whose app its people
-// can't be given). Its address is the one other machines reach.
+// can't be given). Its address is one other people's computers open
+// (lanFar); with none known, in a container opened as localhost, the line
+// says the path and whose address it is at, with nothing to copy.
 function gatewayKeyPage() {
-  const g = providers?.gateway, lan = gwFar(g);
+  const g = providers?.gateway, lan = lanFar(gwLAN(g), g?.container);
   const at = g?.publicURL || (lan.includes(connectURL) ? connectURL : lan[0]);
-  if (!at || !gatewayKeys?.length) return null;
-  const url = at.replace(/\/+$/, "") + "/me";
+  if (!at && !(g?.lan && g.container) || !gatewayKeys?.length) return null;
+  const url = (at || "").replace(/\/+$/, "") + "/me";
   const p = el("div", "usage-note gw-key-page");
-  p.append(el("span", "", t("Key holders see their usage and setup at")), " ", el("code", "", url), copyBtn(url, t("Key page")));
+  p.append(el("span", "", t("Key holders see their usage and setup at")), " ", el("code", "", url),
+    at ? copyBtn(url, t("Key page")) : el("span", "", " · " + t("Other devices open it at the host’s own address, which MAGPIE_PUBLIC_URL puts here")));
   return p;
 }
 
 const ROTATE_GLYPH = "M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3.25h-3.25";
 const REMOVE_GLYPH = "M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5M7 7v4M9 7v4";
 const KEEP_OUT_GLYPH = "M8 1.8a6.2 6.2 0 1 0 0 12.4A6.2 6.2 0 0 0 8 1.8zM3.6 3.6l8.8 8.8";
+const ICON_GLYPH = "M2.5 3.5h11v9h-11z M2.5 10.8l3-3 2.4 2.4 1.9-1.9 3.7 3.7 M10.3 6.3h.01";
 const MCP_GLYPH = "M6 2.5v3M10 2.5v3M4.5 5.5h7V8a3.5 3.5 0 0 1-7 0zM8 11.5v2";
 const POWER_GLYPH = "M8 2.5v5M4.8 4.6a4.75 4.75 0 1 0 6.4 0";
+// gatewayKeyFit: a setting that isn't set shows its badge on the row under
+// the pointer, and only whole: each, in the row's order, that fits in the
+// gap before the badges, or past the end of a limit's or the usage's text.
+// It gives back the others, which the row's menu has.
+function gatewayKeyFit(row) {
+  const bs = [...row.querySelectorAll(":scope > .amodels:not(.set)")];
+  for (const b of bs) b.classList.remove("fits");
+  const box = (e) => e.getBoundingClientRect(), z = box(row).width / row.offsetWidth || 1, gap = 9 * z;
+  const words = (e) => { const r = document.createRange(); r.selectNodeContents(e); return r; };
+  // the room each takes whole, and has already: its menu is open, or the
+  // keyboard is on it
+  const all = bs.map((b) => ({ b, whole: box(words(b)).width + 15 * z + gap, has: box(b).width && box(b).width + gap }));
+  const text = row.lastElementChild;
+  let room;
+  if (text.matches(".key-limit, .key-spend")) {
+    const rs = [...words(text).getClientRects()], end = Math.max(...rs.map((r) => r.bottom)) - 4 * z;
+    room = box(row.querySelector(".gw-key-more")).left - gap - Math.max(...rs.filter((r) => r.bottom > end).map((r) => r.right));
+  } else {
+    // no gap where the set badges take a second line, over the limit's editor
+    const line = box(row.querySelector(".tick")).bottom, wraps = [...row.querySelectorAll(":scope > .amodels.set")].some((b) => box(b).top > line);
+    room = wraps ? 0 : box(row.querySelector(":scope > .grow")).width;
+    if (room) for (const o of all) room += o.has;
+  }
+  // a menu the keyboard opened has them all: none is shown on the row
+  const off = !row.matches(":hover");
+  return all.filter((o) => {
+    const fits = o.whole <= room;
+    if (fits) room -= o.whole, o.b.classList.add("fits");
+    return !o.has && (off || !fits);
+  }).map((o) => o.b);
+}
+// gatewayKeyLeft: those as the row's menu has them, in their own words and
+// with their own pickers, which open from the badge, shown while they do
+function gatewayKeyLeft(row) {
+  const icons = { "key-models": LIST_GLYPH, limit: LIMIT_GLYPH, "key-quotas": QUOTAS_GLYPH, "key-conc": AT_ONCE_GLYPH, "key-tier": BOLT, "key-routing": ROUTES_GLYPH, "key-redact": SHIELD };
+  return gatewayKeyFit(row).map((b, i) => ({ name: b.textContent, literal: true, tip: b.title, icon: icons[b.classList[1]], sep: !i, run: async (e) => {
+    b.classList.add("asked");
+    try { await b.onclick(e); } finally { b.classList.remove("asked"); }
+  } }));
+}
+const LIMIT_GLYPH = "M2.6 11.5a6 6 0 1 1 10.8 0M8 9.5l2.75-3";
+const QUOTAS_GLYPH = "M2.5 5.5h11M2.5 10.5h11M9.5 3.5v4M5.5 8.5v4";
+const AT_ONCE_GLYPH = "M2.5 4.5h9M9.5 2.5l2 2-2 2M2.5 11.5h9M9.5 9.5l2 2-2 2";
+const ROUTES_GLYPH = "M2.5 8h3.5l3.5-4h4M6 8l3.5 4h4M11.75 2.25 13.5 4l-1.75 1.75M11.75 10.25 13.5 12l-1.75 1.75";
 function gatewayKeyMore(k) {
   const more = el("button", "copy gw-key-more");
   more.type = "button";
@@ -448,6 +545,7 @@ function gatewayKeyMore(k) {
       ...(k.browser ? [] : [k.readOnly
         ? { name: "Give full access", icon: EYE_GLYPH, run: () => gatewayKeyAccess(k, false) }
         : { name: "Make read-only", icon: EYE_GLYPH, run: () => gatewayKeyAccess(k, true), off: k.lan, why: k.lan ? t("The sharing key is given to agents, so it can't be read-only") : "" }]),
+      { name: "Icon", icon: ICON_GLYPH, run: () => gatewayIconAsk(k) },
       // the MCP servers and tools it may use (wakaka on Discord); the
       // Browser key connects the extension alone
       ...(k.browser ? [] : [{ name: "MCP servers", icon: MCP_GLYPH, run: () => gatewayMCPPick(k, more) }]),
@@ -472,6 +570,7 @@ function gatewayKeyMore(k) {
       // Effort, and Magpie Memory off, with why, as that is where it is looked for
       // (Kautism on Discord found it on one key only, and no reason)
       ...(gatewayKeyCanList(k) || k.lan ? [{ name: "Advanced", icon: ADVANCED_GLYPH, run: () => gatewayAdvanced(k, more) }] : []),
+      ...gatewayKeyLeft(more.closest(".acc")),
       { name: "Remove", icon: REMOVE_GLYPH, sep: true, run: () => askGatewayKey(k, false) },
     ]);
   };
@@ -495,6 +594,7 @@ function gatewayAdvanced(k, anchor) {
     ...(k.browser || k.readOnly || !(gatewaySkydiveOn || k.skydiveMinutes) ? [] : [{ name: "Skydive", icon: SKYDIVE_GLYPH, run: () => gatewaySkydivePick(k, anchor) }]),
     ...(gatewayKeyCanAdmin(k) ? [{ name: "Management API", icon: ADVANCED_GLYPH, run: () => gatewayAdminPick(k, anchor) }] : []),
     ...(gatewayKeyCanAdmin(k) ? [{ name: "Library API", icon: LIBRARY_GLYPH, run: () => gatewayLibraryPick(k, anchor) }] : []),
+    ...(gatewayKeyCanAdmin(k) ? [{ name: "This computer's usage", icon: USAGE_GLYPH, run: () => gatewayUsagePick(k, anchor) }] : []),
     { name: "Magpie Memory", icon: MEMORY_GLYPH, run: () => gatewayMemoryPick(k, anchor), off: !gatewayKeyCanAdmin(k), why: gatewayMemoryWhyNot(k) },
   ]);
 }
@@ -650,6 +750,27 @@ function gatewayLibraryPick(k, anchor) {
     if (out) status(t(v === "any" ? "{name} can write the Library's instructions and skills from any computer" : v ? "{name} can write the Library's instructions and skills from this computer" : "{name} can't write the Library", { name: k.name }), "ok");
   }, "Library API", "sess-menu");
 }
+const USAGE_GLYPH = "M3 13.5V8.5M8 13.5v-11M13 13.5v-8";
+// gatewayUsagePick sets whether the key may see every request of this
+// computer, whoever made it, as a Remote magpie on another computer shows
+// them on its Usage page (#6211)
+function gatewayUsagePick(k, anchor) {
+  const opts = [
+    { v: "", name: "Off" },
+    { v: "on", name: "On", note: "Every request here: agent, model, tokens and cost, never its text" },
+  ];
+  openProtoMenu(anchor, opts, k.usage ? "on" : "", async (v) => {
+    if (v === (k.usage ? "on" : "")) return;
+    const out = await gatewayKeyAction("usage-key", { key: k.id, usage: v === "on" });
+    if (out) status(t(v ? "{name} can see this computer's usage" : "{name} can't see this computer's usage", { name: k.name }), "ok");
+  }, "This computer's usage"); // its line wraps, where a sess-menu's is cut
+}
+// a key that sees everybody's requests says so in its row, always
+function gatewayUsageTag() {
+  const tag = el("span", "amodels key-readonly key-usage set", t("Sees this computer's usage"));
+  tag.title = t("Every request here: agent, model, tokens and cost, never its text");
+  return tag;
+}
 // a key that can write the Library says so in its row, always: what it
 // writes goes into every agent's instructions and skills here
 function gatewayLibraryTag(k) {
@@ -683,6 +804,72 @@ function gatewayBrowserTag() {
   const tag = el("span", "amodels key-readonly key-browser set", t("Browser only"));
   tag.title = t("This key connects the Magpie Browser extension and nothing else. It can't use models, MCP servers or stats.");
   return tag;
+}
+
+// gatewayIconAsk: the icon a key's row shows before its name: one of
+// magpie's own, or a picture of the user's (chen on Discord). A pick is
+// saved at once and closes it.
+async function gatewayIconAsk(k) {
+  let more = [];
+  try { more = (await import("../../providericons.js")).MORE_ICONS; } catch (e) { return statusErr(e); }
+  const ed = el("div", "editor alias-ask key-icon");
+  const head = el("div", "ehead");
+  head.append(icon(k.icon || "generic"), el("b", "", t("Icon")));
+  const save = async (v) => { if (await gatewayKeyAction("icon-key", { key: k.id, icon: v })) closeConfirmAsk(); };
+  const box = el("div", "icon-pick");
+  const find = input("", t("Find an icon…"));
+  find.setAttribute("aria-label", t("Find an icon…"));
+  const grid = el("div", "icon-grid");
+  const bare = (n) => n.replace(/-color$/, "");
+  // the agents' own too: a key is often an agent's
+  const names = [...new Set([...(state.agents || []).map((a) => a.icon), ...(providers?.presets || []).map((p) => p.icon), ...more])].filter((n) => n && n !== "generic")
+    .sort((a, b) => bare(a).localeCompare(bare(b)));
+  for (const n of names) {
+    const b = el("button", n === k.icon ? "on" : "");
+    b.type = "button";
+    b.title = bare(n);
+    b.setAttribute("aria-label", b.title);
+    b.append(icon(n));
+    b.onclick = (e) => { e.stopPropagation(); save(n); };
+    grid.append(b);
+  }
+  find.oninput = () => {
+    const f = find.value.trim().toLowerCase();
+    for (const b of grid.children) b.hidden = !!f && !b.title.toLowerCase().includes(f);
+  };
+  find.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Escape") closeConfirmAsk(); };
+  const file = el("input");
+  file.type = "file";
+  file.accept = "image/png,image/jpeg,image/gif,image/webp,image/x-icon,image/svg+xml,.ico,.svg";
+  file.hidden = true;
+  file.onchange = async () => {
+    const f = file.files[0];
+    if (!f) return;
+    try {
+      // as base64 in JSON: the app's web view drops a File sent as the body
+      const bytes = new Uint8Array(await f.arrayBuffer());
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      await save((await api("icons", { data: btoa(bin) })).icon);
+    } catch (e) { statusErr(e); }
+    file.value = "";
+  };
+  const bar = el("div", "bar");
+  const button = (text, run) => {
+    const b = el("button", "text", t(text));
+    b.type = "button";
+    b.onclick = (e) => { e.stopPropagation(); run(); };
+    return b;
+  };
+  bar.append(button("Choose a picture…", () => file.click()));
+  if (k.icon) bar.append(button("Default", () => save("")));
+  bar.append(el("span", "grow"), button("Cancel", closeConfirmAsk));
+  box.append(find, grid, file);
+  ed.append(head, box, bar);
+  confirmAsk = ed;
+  openModal(ed);
+  $("#modal").classList.add("lib");
+  find.focus({ preventScroll: true });
 }
 
 // gatewayAliasesAsk edits the names a key gives its models: a row each, the
@@ -1139,7 +1326,8 @@ function gatewayModelsBadge(k) {
     e.preventDefault();
     e.stopPropagation();
     if (b.classList.contains("open")) return closeProtoMenu();
-    const loading = keyModelsLoading = { id: k.id, open };
+    // clicked again while its list is on the way: the first answer opens it
+    const loading = keyModelsLoading?.id === k.id ? keyModelsLoading : (keyModelsLoading = { id: k.id, open });
     let models = [], accounts = [], groups = [], bare = [];
     try { ({ models, accounts, groups, providers: bare } = await api("caller-keys/models")); } catch (err) {
       if (keyModelsLoading === loading) keyModelsLoading = null;
@@ -2283,6 +2471,14 @@ function restLineOf(r, model, title, name, lifted) {
 const accountRestLines = (p, user) => {
   const u = String(user).toLowerCase(), rs = p.accountRests?.[u] || [];
   return rs.filter(restShown).map((r) => restLineOf(r, r.model, r.model ? t("Until then {model} goes to another account; its other models are used as before", { model: r.model }) : t("The gateway passes this account over until then, and tries the next one"), r.model ? r.model + " · " + shownText(p, user) : shownText(p, user), () => p.accountRests[u] = rs.filter((x) => x !== r)));
+};
+
+// accountRestsRead: p's rests again, once user's usage has been read and
+// the row says one: a 429 that reading ended goes from the row with it
+const accountRestsRead = async (p, user) => {
+  if (!p?.accountRests?.[String(user).toLowerCase()]) return;
+  const next = (await api("providers").catch(() => null))?.providers?.find((x) => x.id === p.id), shown = next && provById(p.id);
+  if (shown) shown.accountRests = next.accountRests;
 };
 
 // a key's rest, worded as the Routing page words a failure

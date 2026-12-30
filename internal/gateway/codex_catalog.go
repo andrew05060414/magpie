@@ -58,7 +58,7 @@ func (s *Server) codexCatalog(w http.ResponseWriter, r *http.Request) {
 	// over: held, they are built once (#746)
 	defer provider.Hold()()
 	shown, _ := provider.CatalogFor("codex")
-	ms := provider.CodexCatalog(keyListed(r, shown, provider.ModelOff("codex")))
+	ms := provider.CodexCatalog(keyListed(r, "codex", shown, provider.ModelOff("codex")))
 	head, tail := []byte(`{"models":[`), []byte("]}\n")
 	var b bytes.Buffer
 	b.Write(head)
@@ -145,6 +145,17 @@ func codexTiersFor(agent string, shown []provider.Entry) map[string][]any {
 	return provider.Kept("codex-tiers\x00"+agent, func() map[string][]any {
 		return codexTiers(provider.ShownFor(agent))
 	})
+}
+
+// TiersFor are the ids of the service tiers GET /v1/models lists on each of
+// agent's models that has any ("priority" is Fast), by the model's id: for
+// an agent whose config magpie writes them into (Alma's, #11898).
+func TiersFor(agent string) map[string][]string {
+	out := map[string][]string{}
+	for id, ts := range codexTiersFor(agent, provider.ShownFor(agent)) {
+		out[id] = codexcat.TierIDs(ts)
+	}
+	return out
 }
 
 // codexTiersBuilt counts the times codexTiers ran, for a test.

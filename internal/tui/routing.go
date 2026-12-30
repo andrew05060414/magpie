@@ -70,7 +70,7 @@ func (m model) listedMembers(g provider.Group) ([]string, int) {
 	return on, len(g.Members) - len(on)
 }
 
-var routings = []string{"", provider.Ordered, provider.Rotate, provider.LeastUsed, provider.Pace, provider.Weighted, provider.FreeFirst, provider.Fastest, provider.Cheapest, provider.Drain, provider.PaceDrain, provider.FreeExpiring, provider.FreeCheapest, provider.SmallFirst, provider.Manual}
+var routings = []string{"", provider.Ordered, provider.Rotate, provider.LeastUsed, provider.Pace, provider.Weighted, provider.FreeFirst, provider.Fastest, provider.Cheapest, provider.Drain, provider.PaceDrain, provider.FreeExpiring, provider.FreeCheapest, provider.SmallFirst, provider.Manual, provider.Dynamic}
 
 func routingName(v string) string {
 	switch v {
@@ -102,14 +102,20 @@ func routingName(v string) string {
 		return tr("small context first")
 	case provider.Manual:
 		return tr("manual")
+	case provider.Dynamic:
+		return tr("dynamic")
 	}
 	return tr("smart")
 }
 
-// groupRouting is how a group routes: a manual one names its pick.
+// groupRouting is how a group routes: a manual one names its pick, a
+// dynamic one its goal.
 func groupRouting(g provider.Group) string {
 	if g.Routing == provider.Manual {
 		return tr("manual") + " → " + g.Picked()
+	}
+	if g.Routing == provider.Dynamic {
+		return tr("dynamic") + " · " + g.Dynamic.EffectiveGoal()
 	}
 	return routingName(g.Routing)
 }
@@ -159,6 +165,21 @@ func findGroup(id string) (provider.Group, bool) {
 func nextRouting(g *provider.Group) error {
 	i := max(0, slices.Index(routings, g.Routing))
 	g.Routing = routings[(i+1)%len(routings)]
+	if g.Routing == provider.Dynamic && g.Classifier == "" {
+		if pick := provider.SuggestedClassifier(g.ID, g.Members...); pick != "" {
+			g.Classifier = pick
+		}
+	}
+	return nil
+}
+
+func nextDynamicGoal(g *provider.Group) error {
+	cur := g.Dynamic.EffectiveGoal()
+	i := max(0, slices.Index(provider.DynamicGoals, cur))
+	if g.Dynamic == nil {
+		g.Dynamic = &provider.DynamicConfig{}
+	}
+	g.Dynamic.Goal = provider.DynamicGoals[(i+1)%len(provider.DynamicGoals)]
 	return nil
 }
 
@@ -242,12 +263,7 @@ func (m model) updateGroups(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.confirm = ""
-		return m, func() tea.Msg {
-			if err := provider.DeleteGroup(g.ID); err != nil {
-				return flashMsg{text: err.Error()}
-			}
-			return flashMsg{text: trf("removed %s", g.Name), ok: true}
-		}
+		return m, movedCmd(func() ([]agent.Move, error) { return agent.DeleteGroup(g.ID) }, trf("removed %s", g.Name))
 	}
 	return m, nil
 }
@@ -512,11 +528,16 @@ func (m model) updateGroup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.openRule(g, m.gsel-n)
 		}
 	case "c":
-		if !slices.ContainsFunc(g.Rules, func(r provider.Rule) bool { return r.Intent != "" }) {
+		if g.Routing != provider.Dynamic && !slices.ContainsFunc(g.Rules, func(r provider.Rule) bool { return r.Intent != "" }) {
 			m.flash, m.flashOK = trf("%s has no rule with an intent to classify for · n adds one", g.Name), false
 			return m, nil
 		}
 		m.openClassifier(g)
+	case "G":
+		if g.Routing != provider.Dynamic {
+			return m, nil
+		}
+		return m, saveGroup(g.ID, nextDynamicGoal, trf("%s dynamic goal changed", g.Name))
 	case "E", "F":
 		// the model's own effort and fast mode, whatever the agent asks
 		if onRule || n == 0 || key == "F" && provider.IsGroupRef(g.Members[m.gsel]) {
@@ -569,7 +590,7 @@ func (m model) updateGroup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.openAsk(ask{crumbs: []string{tr("routing"), g.Name, tr("note")}, input: in, empty: true,
 			hint: tr("shown under its name; empty clears it"),
 			onEnter: func(v string) tea.Cmd {
-				return saveGroup(g.ID, func(g *provider.Group) error { g.Note = v; return nil }, trf("%s note %s", g.Name, dash(provider.CleanNote(v))))
+				return saveGroup(g.ID, func(g *provider.Group) (err error) { g.Note, err = provider.ReadNote(v); return err }, trf("%s note %s", g.Name, dash(provider.CleanNote(v))))
 			}})
 		m.back = modeGroup
 	case "x":
@@ -733,6 +754,9 @@ func (m model) viewGroups() string {
 		if len(g.Match) > 0 {
 			notes = append(notes, trf("%d pattern%s", len(g.Match), plural(len(g.Match))))
 		}
+		if len(g.Exclude) > 0 {
+			notes = append(notes, trf("%d excluded", len(g.Exclude)))
+		}
 		line += "  " + sText.Render(strings.Join(notes, " · "))
 		if room := m.w - lipgloss.Width(line) - 4; room > 10 {
 			line += "  " + sMuted.Render(trunc(members, room))
@@ -748,6 +772,17 @@ func (m model) viewGroup() string {
 	b.WriteString(m.header(tr("routing"), g.Name))
 	b.WriteString("\n\n")
 	head := []string{g.Ref(), groupRouting(g), staysName(g.Affinity)}
+	if g.Routing == provider.Dynamic {
+		if f := g.Dynamic.EffectiveFloor(); f != "" {
+			head = append(head, trf("floor %s", f))
+		}
+		if !g.Dynamic.Escalates() {
+			head = append(head, tr("escalate off"))
+		}
+		if !g.Dynamic.Offloads() {
+			head = append(head, tr("offload off"))
+		}
+	}
 	if g.Context > 0 {
 		head = append(head, trf("context %s", fmtTokens(g.Context)))
 	}
@@ -772,6 +807,7 @@ func (m model) viewGroup() string {
 	b.WriteString(pad + "  " + sFaint.Render(tr("models · the first that can take a request gets it")) + "\n")
 	hits := provider.PatternHits(g)
 	memFrom, memTo, ruleFrom, ruleTo := groupWindow(len(g.Members), len(g.Rules), m.gsel, m.groupRows(g, len(hits)))
+	unruled := g.Unruled()
 	for i := memFrom; i < memTo; i++ {
 		id := g.Members[i]
 		shown := provider.WithMemberEffort(id, g.GroupEffort(id)) // a group in it at a level of its own
@@ -791,6 +827,11 @@ func (m model) viewGroup() string {
 		if slices.Contains(g.Matched, id) {
 			name += sMuted.Render(" · " + tr("by pattern"))
 		}
+		if slices.Contains(unruled, id) {
+			name += sMuted.Render(" · "+tr("only by rule")) + sBad.Render(" · "+tr("no rule names it"))
+		} else if g.IsRuleOnly(id) {
+			name += sMuted.Render(" · " + tr("only by rule"))
+		}
 		if m.memberOff(id) {
 			name += sMuted.Render(" · " + tr("switched off: skipped until it is on again"))
 		}
@@ -808,7 +849,17 @@ func (m model) viewGroup() string {
 			b.WriteString(pad + "     " + sText.Render(h.Pattern) + n + "\n")
 		}
 	}
-	b.WriteString("\n" + pad + "  " + sFaint.Render(tr("rules · as a turn begins, the first that matches sends it to its model first; a pause leaves its model out while it holds")) + "\n")
+	if len(g.Exclude) > 0 {
+		b.WriteString("\n" + pad + "  " + sFaint.Render(tr("excluded · models and patterns kept out of this group")) + "\n")
+		for _, ex := range g.Exclude {
+			b.WriteString(pad + "     " + sText.Render(ex) + "\n")
+		}
+	}
+	if g.Routing == provider.Dynamic {
+		b.WriteString("\n" + pad + "  " + sFaint.Render(tr("rules · waiting while dynamic routing is active")) + "\n")
+	} else {
+		b.WriteString("\n" + pad + "  " + sFaint.Render(tr("rules · as a turn begins, the first that matches sends it to its model first; a pause leaves its model out while it holds")) + "\n")
+	}
 	if len(g.Rules) == 0 {
 		b.WriteString(pad + "  " + sMuted.Render(tr("none · n adds one")) + "\n")
 	}
@@ -828,7 +879,9 @@ func (m model) viewGroup() string {
 		}
 		b.WriteString(pad + marker + sFaint.Render(fmt.Sprintf("%d  ", i+1)) + sMuted.Render(strings.Join(r.Conditions(), " · ")+arrow) + use + "\n")
 	}
-	if slices.ContainsFunc(g.Rules, func(r provider.Rule) bool { return r.Intent != "" }) {
+	if g.Routing == provider.Dynamic {
+		b.WriteString("\n" + pad + "  " + sFaint.Render(tr("classifier")+" ") + sText.Render(dash(strings.Join(g.Classifiers(), ", "))) + sFaint.Render(" · "+tr("rates each turn for dynamic routing")) + "\n")
+	} else if slices.ContainsFunc(g.Rules, func(r provider.Rule) bool { return r.Intent != "" }) {
 		b.WriteString("\n" + pad + "  " + sFaint.Render(tr("classifier")+" ") + sText.Render(dash(strings.Join(g.Classifiers(), ", "))) + sFaint.Render(" · "+tr("tells which intent a message is")) + "\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
@@ -853,7 +906,7 @@ func (m model) groupRows(g provider.Group, hits int) int {
 	if g.Note != "" {
 		fixed++ // its line under the head
 	}
-	if slices.ContainsFunc(g.Rules, func(r provider.Rule) bool { return r.Intent != "" }) {
+	if g.Routing == provider.Dynamic || slices.ContainsFunc(g.Rules, func(r provider.Rule) bool { return r.Intent != "" }) {
 		fixed += 2
 	}
 	return max(3, m.h-fixed)

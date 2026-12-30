@@ -46,7 +46,7 @@ func codesOf(s string) []settings.CodeSpan {
 
 // rulesOf are p's retry rules: its own, each over Settings' when set.
 func rulesOf(p provider.Provider) retryRules {
-	s := settings.Shared()
+	s := settings.Ref()
 	r := retryRules{count: -1}
 	if n := p.RetryCount; n != nil {
 		r.count = min(max(*n, 0), settings.RetryCountMost)
@@ -160,7 +160,8 @@ func userMayRetry(status int, body []byte) bool {
 	words := wordsOf(body)
 	if promptRefused(status, body) || keyRefused(status, body) || protectionRefused(status, body) || zdrRefused(status, body) || retentionRefused(status, body) || legalRefused(status, body) ||
 		restrictedSaid(status, body) || overflowed(status, words) || tooLong(status, string(words)) ||
-		moneySaid(body) || walled(body) || bodyHas(body, didNotStream) || bodyHas(body, cutVoidWords) {
+		moneySaid(body) || walled(body) || bodyHas(body, didNotStream) || bodyHas(body, cutVoidWords) ||
+		bodyHas(body, tooLongToHold) {
 		return false
 	}
 	switch failure(status, body) {

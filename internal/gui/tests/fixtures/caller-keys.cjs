@@ -1,6 +1,6 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
-const assets = path.resolve(__dirname, "../../assets");
+const assets = path.resolve(process.env.MAGPIE_ASSETS || path.resolve(__dirname, "../../assets"));
 
 const sum = (rows) => ({
   calls: rows.length, errors: rows.filter((r) => r.status >= 400).length,
@@ -219,6 +219,7 @@ function fixture(lang, theme, events, options = {}) {
       if (action === "admin-key") k.admin = body.admin || undefined;
       if (action === "memory-key") k.memory = body.memory || undefined;
       if (action === "library-key") k.library = body.library || undefined;
+      if (action === "usage-key") k.usage = body.usage || undefined;
       if (action === "limit-key") {
         // what a key has used is the fixture's; a new limit starts unused
         const usedOf = (l) => {
@@ -258,6 +259,7 @@ function fixture(lang, theme, events, options = {}) {
         else k.used = reset(k.used);
       }
       if (action === "models-key") k.models = body.models?.length ? body.models : undefined;
+      if (action === "icon-key") k.icon = body.icon || undefined;
       if (action === "aliases-key") {
         if (Object.values(body.aliases || {}).some((v) => !String(v).includes("/"))) return route.fulfill({ status: 400, json: { error: "An alias names a model as provider/model" } });
         k.aliases = Object.keys(body.aliases || {}).length ? body.aliases : undefined;

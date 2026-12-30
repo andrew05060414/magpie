@@ -13,7 +13,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -28,7 +27,9 @@ import (
 	"github.com/yetone/magpie/internal/agent"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/imagemcp"
+	"github.com/yetone/magpie/internal/jsonlay"
 	"github.com/yetone/magpie/internal/lazyre"
+	fmt "github.com/yetone/magpie/internal/termsafe/termfmt"
 )
 
 const toolUsage = `usage:
@@ -807,12 +808,11 @@ func toolCmd(args []string) error {
 		return err
 	}
 	if c.json {
-		var out bytes.Buffer
-		if json.Indent(&out, res, "", "  ") != nil {
-			out.Reset()
-			out.Write(res)
+		out := jsonlay.Indent(res, "  ", 64<<20)
+		if out == nil {
+			out = res
 		}
-		fmt.Println(out.String())
+		fmt.Println(string(out))
 		var a toolAnswer
 		json.Unmarshal(res, &a)
 		if a.IsError {

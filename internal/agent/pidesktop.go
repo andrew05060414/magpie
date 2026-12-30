@@ -60,6 +60,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/sessions"
 	_ "github.com/yetone/magpie/internal/sqlitedb"
@@ -178,7 +179,7 @@ func piDesktop(home string) *Agent {
 		},
 		ListsModels: true,
 		Fields: []Field{{
-			Key: "provider", Label: "provider",
+			Key: "provider", Label: "provider", Wire: true,
 			Get: func() string {
 				if wired() {
 					return magpieID
@@ -663,7 +664,7 @@ func piDesktopPutKey(e *piDesktopTx, value string) (bool, error) {
 	}
 	blob := g.Seal(nonce, nonce, []byte(value), nil)
 	path := piDesktopSecretPath(e.dir, piDesktopSecretRef)
-	f, err := os.CreateTemp(filepath.Dir(path), ".magpie-*.tmp")
+	f, err := appdir.CreateTemp(filepath.Dir(path), ".magpie-*.tmp")
 	if err != nil {
 		return false, fmt.Errorf("PI-Desktop's key for magpie: %w", err)
 	}

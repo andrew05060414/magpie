@@ -12,9 +12,32 @@
 window.syncSignIns = function (v, sub) {
   // subscriptions synced with no account here (悠悠哥 on Discord)
   // with sign-ins synced, it is one no other computer shared
-  if (v.signIn?.length) sub.after(el("div", "sub wraps sync-sign-in", v.signIns
-    ? t("Your synced settings use {names}, which isn't signed in on this computer, and no other computer synced its sign-in. To use it here, sign in in Providers › Add a provider; if you don't, nothing needs doing.", { names: subNames(v.signIn) })
-    : t("Your synced settings use {names}, which isn't signed in on this computer. Sync carries settings, not sign-ins: to use it here, sign in in Providers › Add a provider; if you don't, nothing needs doing.", { names: subNames(v.signIn) })));
+  if (v.signIn?.length) {
+    const line = el("div", "sub wraps sync-sign-in", v.signIns
+      ? t("Your synced settings use {names}, which isn't signed in on this computer, and no other computer synced its sign-in. To use it here, sign in in Providers › Add a provider; if you don't, nothing needs doing.", { names: subNames(v.signIn) })
+      : t("Your synced settings use {names}, which isn't signed in on this computer. Sync carries settings, not sign-ins: to use it here, sign in in Providers › Add a provider; if you don't, nothing needs doing.", { names: subNames(v.signIn) }));
+    // with no account here it has no row under Providers to remove it from
+    // (CyberCaius on Discord); one that follows would be given it again
+    if (!v.followServer) {
+      const drop = el("button", "text sync-sign-in-drop", t("Remove these settings…"));
+      drop.type = "button";
+      drop.onclick = async () => {
+        const names = subNames(v.signIn);
+        const ok = await confirmAction(t("Remove the settings of {names}?", { names }),
+          t("The models picked for {names} and its other settings are removed here, and on your other computers the next time they sync. A computer signed in to it stays signed in and goes back to the default models.", { names }),
+          t("Remove settings"));
+        if (!ok) return;
+        drop.classList.add("busy");
+        try { renderSync(await api("davsync/forget-picks", { ids: v.signIn })); } catch (e) {
+          drop.classList.remove("busy");
+          line.classList.add("bad");
+          line.replaceChildren(t(e.message));
+        }
+      };
+      line.append(" ", drop);
+    }
+    sub.after(line);
+  }
   // sign-ins that work on one computer at a time stay where they are (#9861)
   if (v.signInsStay?.length) sub.after(el("div", "sub wraps sync-sign-in-stay", t("{names}: signed in on another computer and not synced, since each works on one computer at a time. To use it here, sign in in Providers › Add a provider.", { names: v.signInsStay.join(", ") })));
   // the ones another computer keeps on the server for itself (migken,
@@ -184,6 +207,17 @@ window.davForm = function (v) {
   const [profL, prof] = tick(t("Profiles"), v.profiles !== false);
   // usage: off unless picked, each computer its own (#542)
   const [useL, use] = tick(t("Usage: this computer's calls, for the Usage page on the others"), !!v.usage);
+  // its sessions' titles with it: off unless picked, and what a title can
+  // hold is said while it is on (cheez_ai on X)
+  const [tiL, ti] = tick(t("With session titles"), !!v.sessionTitles);
+  tiL.classList.add("sync-sub-tick");
+  const tiSay = el("div", "hint sync-sub-tick sync-titles-say", "");
+  const tiShow = () => {
+    tiL.hidden = !use.checked;
+    tiSay.hidden = !use.checked || !ti.checked;
+    tiSay.textContent = t("A title can quote what you wrote; keys and personal data found in it are masked first. Once this is off, the titles already shared are deleted at the next sync.") + (kind === "github" ? " " + t("The repository's history on GitHub keeps them.") : "");
+  };
+  use.onchange = ti.onchange = tiShow;
   // sign-ins: off unless picked, sealed with the passphrase like the rest
   // (qianxunji, curtinp118 on Discord); what it lets in is said beside it
   const [siL, si] = tick(t("Sign-ins: subscription accounts and plugin sign-ins"), !!v.signIns);
@@ -217,6 +251,13 @@ window.davForm = function (v) {
   const afShow = () => { afSay.hidden = !af.checked; };
   afShow();
   af.onchange = afShow;
+  // the Artifacts pages, with what stays behind said beside them (cheez_ai,
+  // Sn0wl3r0ker on X)
+  const [pgL, pg] = tick(t("Artifacts"), !!v.artifacts);
+  const pgSay = el("div", "hint sync-artifacts-say", t("Every page and all its versions. A page deleted here goes from the other computers too. Data, comments, permissions and shared links stay on each computer."));
+  const pgShow = () => { pgSay.hidden = !pg.checked; };
+  pgShow();
+  pg.onchange = pgShow;
   // GitHub's: who the commits are by (IceCodeNew, #4579). GitHub Actions'
   // bot unless another is named, so no sync counts in the token owner's
   // contributions; a GitHub App's bot can go here. Sent only when it isn't
@@ -237,8 +278,8 @@ window.davForm = function (v) {
   asDefault.onclick = () => { gitName.value = def.name || ""; gitEmail.value = def.email || ""; defShow(); };
   const what = el("div", "stack");
   what.append(provL, keysL, setL, agentsL, libL, memL);
-  const [adv, advIn] = advFold({ cls: "advanced sync-advanced", editor: true, inner: "stack", open: v.profiles === false || v.skills === false || v.mcp === false || !!v.usage || !!v.signIns || !!v.agentFiles || !!v.providerSettingsHere || !!gh.gitName || !!az.accountKey || !!gdParts?.[2] || !!bk.userAgent || !!dav.userAgent });
-  advIn.append(commitL, commitSay, azKeyL, gdFolderL, bkAgentL, davAgentL, ownL, profL, skL, mcpL, useL, siL, exL, pkL, siSay, afL, afSay, el("div", "hint", t("Usage goes as a file a day: times, tokens, models, costs and the Git repository, never what was said. Turn it on on each computer that shares its own.")));
+  const [adv, advIn] = advFold({ cls: "advanced sync-advanced", editor: true, inner: "stack", open: v.profiles === false || v.skills === false || v.mcp === false || !!v.usage || !!v.signIns || !!v.agentFiles || !!v.artifacts || !!v.providerSettingsHere || !!gh.gitName || !!az.accountKey || !!gdParts?.[2] || !!bk.userAgent || !!dav.userAgent });
+  advIn.append(commitL, commitSay, azKeyL, gdFolderL, bkAgentL, davAgentL, ownL, profL, skL, mcpL, useL, tiL, tiSay, siL, exL, pkL, siSay, pgL, pgSay, afL, afSay, el("div", "hint", t("Usage goes as a file a day: times, tokens, models, costs, the Git repository and your session labels, never what was said. Turn it on on each computer that shares its own.")));
   const davFields = [...field(t("Address"), url, t("A folder named magpie is made in it.")),
     ...field(t("User"), user),
     ...field(t("Password"), pass)];
@@ -274,6 +315,7 @@ window.davForm = function (v) {
     bkAgentL.hidden = kind !== "s3";
     davAgentL.hidden = kind !== "webdav";
     commitL.hidden = commitSay.hidden = kind !== "github";
+    tiShow();
     where.textContent = !active ? ""
       : kind === active ? (other ? t("Syncing here now. The {other} settings are kept, not synced to: pick {other} to see them.", { other }) : t("Syncing here now."))
       : t("{active} is synced to now. Saving moves sync here; the {active} settings are kept for moving back.", { active: syncNames[active] });
@@ -340,14 +382,15 @@ window.davForm = function (v) {
       url.value = s.url; user.value = s.user || ""; pass.value = s.password || ""; davAgent.value = s.userAgent || "";
       if (davAgent.value) adv.open = true;
     }
-    keys.checked = !!s.keys; agents.checked = !!s.agents; lib.checked = !!s.library; mem.checked = !!s.memory; use.checked = !!s.usage; si.checked = !!s.signIns; af.checked = !!s.agentFiles;
+    keys.checked = !!s.keys; agents.checked = !!s.agents; lib.checked = !!s.library; mem.checked = !!s.memory; use.checked = !!s.usage; tiShow(); si.checked = !!s.signIns; af.checked = !!s.agentFiles; pg.checked = !!s.artifacts;
     // left out only when the setup says so: one from before the choice syncs them
     prov.checked = s.providers !== false; sets.checked = s.settings !== false; prof.checked = s.profiles !== false;
     keysShow();
     libShow();
-    if (!prof.checked || use.checked || si.checked || af.checked) adv.open = true;
+    if (!prof.checked || use.checked || si.checked || af.checked || pg.checked) adv.open = true;
     siShow();
     afShow();
+    pgShow();
     // the kind picked as a click on it would, its thumb moved too
     to[1].querySelector(`.segs [data-seg="${kind}"]`)?.click();
     show();
@@ -411,7 +454,7 @@ window.davForm = function (v) {
     // so a setup from before the choice is saved as it was
     const outs = {};
     for (const [k, c] of [["providers", prov], ["settings", sets], ["profiles", prof]]) if (!c.checked || v[k] === false) outs[k] = c.checked;
-    return { ...where, passphrase: phrase.value, keys: keys.checked, agents: agents.checked, library: lib.checked, memory: mem.checked, ...outs, ...(!sk.checked || v.skills === false ? { skills: sk.checked } : {}), ...(!mcp.checked || v.mcp === false ? { mcp: mcp.checked } : {}), ...(use.checked || v.usage ? { usage: use.checked } : {}), ...(si.checked || v.signIns ? { signIns: si.checked } : {}), ...(af.checked || v.agentFiles ? { agentFiles: af.checked } : {}), ...(own.checked || v.providerSettingsHere ? { providerSettingsHere: own.checked } : {}), ...(except.length || v.signInsExcept?.length ? { signInsExcept: except } : {}), ...(pk.checked && si.checked || v.signInsPark ? { signInsPark: pk.checked && si.checked } : {}) };
+    return { ...where, passphrase: phrase.value, keys: keys.checked, agents: agents.checked, library: lib.checked, memory: mem.checked, ...outs, ...(!sk.checked || v.skills === false ? { skills: sk.checked } : {}), ...(!mcp.checked || v.mcp === false ? { mcp: mcp.checked } : {}), ...(use.checked || v.usage ? { usage: use.checked } : {}), ...(use.checked && ti.checked || v.sessionTitles ? { sessionTitles: use.checked && ti.checked } : {}), ...(si.checked || v.signIns ? { signIns: si.checked } : {}), ...(af.checked || v.agentFiles ? { agentFiles: af.checked } : {}), ...(pg.checked || v.artifacts ? { artifacts: pg.checked } : {}), ...(own.checked || v.providerSettingsHere ? { providerSettingsHere: own.checked } : {}), ...(except.length || v.signInsExcept?.length ? { signInsExcept: except } : {}), ...(pk.checked && si.checked || v.signInsPark ? { signInsPark: pk.checked && si.checked } : {}) };
   };
   peek.onclick = async () => {
     if (!(await openPasted())) return;
@@ -464,6 +507,31 @@ function libraryParts(lib, more) {
   more?.on.addEventListener("change", show);
   return [adv, sk, mcp];
 }
+
+// how much of this computer's usage the server keeps, for a computer set up
+// later (#8034, #11423): fewer days take this computer's older files off the
+// server, so that is asked first
+const usageDaysRow = (v, row) => {
+  const days = v.usageDays || 90, all = (n) => n < 0;
+  const say = (n) => all(n) ? t("All of this computer's usage") : t("The last {n} days of this computer's usage", { n });
+  const choices = [[90, t("90 days")], [365, t("1 year")], [-1, t("All")]];
+  row(t("Usage kept on the server"), say(days),
+    segsSay(segs(choices, days, async (n) => {
+      if (!all(n) && (all(days) || n < days) && !await confirmAction(t("Remove older usage from the server?"),
+        t("Usage of this computer from more than {n} days ago leaves the server at the next sync. It stays on this computer, and on the ones that have it already.", { n }), t("Remove"))) return renderSync(v);
+      renderSync(await api("davsync/usage-days", { days: n }).catch((x) => ({ ...v, error: x.message })));
+    }), choices.map(([n]) => say(n))), "sync-usage-days-row");
+};
+
+// how big a version of an Artifacts page may be and still go to the server
+const pageSizeRow = (v, row) => {
+  const size = (n) => n < 1024 ? n + " MB" : n / 1024 + " GB", say = (n) => t("Up to {size} of new files", { size: size(n) });
+  const choices = [32, 128, 512, 1024].map((n) => [n, size(n)]);
+  row(t("Largest page to sync"), say(v.artifactMB || 32),
+    segsSay(segs(choices, v.artifactMB || 32, async (n) => {
+      renderSync(await api("davsync/page-size", { mb: n }).catch((x) => ({ ...v, error: x.message })));
+    }), choices.map(([n]) => say(n))), "sync-page-size-row");
+};
 
 // foldTo is taken at the click that puts a form in (e): it folds the form
 // to what came of it, a line each, brought into sight unless the reader
@@ -904,6 +972,12 @@ window.askPreviewRows = function (at, v, sub) {
   for (const f of own.failed || []) lib.push(f.name ? t("Couldn't sync plugin {name}: {error}", { name: f.name, error: t(f.why) }) : t("Couldn't sync plugins: {error}", { error: t(f.why) }));
   if (own.tooBig) say.push(t("Plugins too big to sync, on this computer only: {names}", { names: own.tooBig.join(t(", ")) }));
   for (const f of own.stays || []) say.push(t("Files of plugin {name} that stay on this computer: {files}", { name: f.name, files: f.files.slice(0, 5).join(t(", ")) + (f.files.length > 5 ? "…" : "") }));
+  // the Artifacts pages that didn't go or come
+  const pages = v.artifactsSaid || {};
+  if (pages.error) lib.push(t("Couldn't sync Artifacts: {error}", { error: t(pages.error) }));
+  for (const f of pages.failed || []) lib.push(f.title ? t("Couldn't sync the page {name}: {error}", { name: f.title, error: t(f.why) }) : t("Couldn't sync Artifacts: {error}", { error: t(f.why) }));
+  if (pages.tooBig) say.push(t("Pages whose newest version is too big to sync: {names}", { names: pages.tooBig.join(t(", ")) }));
+  if (pages.left) say.push(t("Pages still to sync: {n}", { n: pages.left }));
   if (own.off) say.push(t("Plugins switched off here, as this computer has another of the same name: {names}", { names: own.off.join(t(", ")) }));
   if (!v.error && say.length) {
     const d = el("div", "sub say wraps sync-plugins-say");
@@ -956,4 +1030,6 @@ window.askPreviewRows = function (at, v, sub) {
     segsSay(segs(choices, every, async (m) => {
       renderSync(await api("davsync/auto", { minutes: m || -1 }).catch((x) => ({ ...v, error: x.message })));
     }), choices.map(([m]) => autoSay(m))), "sync-auto-row");
+  if (v.usage) usageDaysRow(v, row);
+  if (v.artifacts) pageSizeRow(v, row);
 };

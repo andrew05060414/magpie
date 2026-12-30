@@ -237,6 +237,10 @@ type Settings struct {
 	// provider's editor, and credits are spent as set. The reset time always
 	// stays. Empty, every one is shown.
 	CardHide []string `json:"cardHide,omitempty"`
+	// CardColumns is how many of the Usage page's allowance cards stand side
+	// by side (VIDDsys39 on X), 1 to 4 in every width of the window; 0, the
+	// default, as many as fit at their full width.
+	CardColumns int `json:"cardColumns,omitempty"`
 	// DayStart is the hour a day starts at in usage: 0 is midnight, and 1 to
 	// 6 count the small hours before it with the day before (ssharpcc on X,
 	// who codes past 1am). The Usage page, its daily cards and the gateway
@@ -615,10 +619,10 @@ type Settings struct {
 	// last one resets, with one tiny request, so it counts from then (a
 	// Codex window starts at its first use): "" off, "week" the weekly
 	// window, "all" the 5-hour one too.
-	CodexWarmup string `json:"codexWarmup,omitempty"`
+	CodexWarmup Warmup `json:"codexWarmup,omitempty"`
 	// ClaudeWarmup is CodexWarmup for the Claude accounts, the request
 	// sent through Claude Code.
-	ClaudeWarmup string `json:"claudeWarmup,omitempty"`
+	ClaudeWarmup Warmup `json:"claudeWarmup,omitempty"`
 	// There is no AgyWarmup: magpie sends the agy CLI (Antigravity) no
 	// request only to start a window (xuanwo on X), and a saved
 	// "agyWarmup" is left unread and dropped at the next save.
@@ -641,6 +645,14 @@ type Settings struct {
 	// ClaudeWarmAts is the Claude accounts'.
 	CodexWarmAts  []string `json:"codexWarmAts,omitempty"`
 	ClaudeWarmAts []string `json:"claudeWarmAts,omitempty"`
+	// CodexWarmQuiet are the hours CodexWarmup starts nothing in,
+	// "01:00-06:00" in the zone they were set in (ClockIn of
+	// ClockCodexQuiet), past midnight when they end before they begin, ""
+	// none (fysly on X). A window that resets in them starts when they
+	// end. The times of day (CodexWarmAts) are kept to in them too.
+	// ClaudeWarmQuiet is ClaudeWarmup's.
+	CodexWarmQuiet  string `json:"codexWarmQuiet,omitempty"`
+	ClaudeWarmQuiet string `json:"claudeWarmQuiet,omitempty"`
 	// CodexWarmAtOf is a ChatGPT account's own time of day for that, by
 	// its name in lower case, "off" for none: two accounts started hours
 	// apart take over from one another, where at one time they run out
@@ -1040,9 +1052,9 @@ type Settings struct {
 	// (gateway.videomaker).
 	ImageGen string `json:"imageGen,omitempty"`
 	// VideoGen is the model a video request that names none is made with
-	// (generate_video, the gateway's /v1/videos): a model's id, or empty
-	// for one magpie picks (gateway.videomaker). ImageGen's "off" turns it
-	// off too.
+	// (generate_video, the gateway's /v1/videos): a model's id, "off", or
+	// empty for one magpie picks (gateway.videomaker). ImageGen's "off"
+	// turns it off too.
 	VideoGen string `json:"videoGen,omitempty"`
 	// SpeechToText and TextToSpeech are the models speech is turned into
 	// text with, and text read aloud with, when a request names none
@@ -1242,6 +1254,14 @@ type Settings struct {
 	// This computer's own (KeepOwn): magpie at login comes up before the
 	// proxy app, and its reads went out direct.
 	QuotaReads string `json:"quotaReads,omitempty"`
+	// ClaudeReads is QuotaReads for Claude's allowance alone, while the
+	// others are read whenever magpie needs them (WhiCCX on X): "" as they
+	// are, "asked" only when the user asks. Claude Code's /usage is then
+	// never run for the pages' timers, the menu bar, alerts, routing, the
+	// switch to an account with room or a window just started; each goes by
+	// the last reading, or by what Claude Code told as it answered. This
+	// computer's own (KeepOwn), as QuotaReads is.
+	ClaudeReads string `json:"claudeReads,omitempty"`
 	// QuotaEvery is how often, in minutes, magpie reads the allowances in
 	// the background (Axel Burks on Discord), one of QuotaEveries; 0 is
 	// off. The menu bar's number and the alerts share its reading: a read
@@ -1263,6 +1283,10 @@ type Settings struct {
 	// it left before it renews, a reset credit unspent before it runs out;
 	// once each. 0 is off.
 	ResetReminder int `json:"resetReminder,omitempty"`
+	// CheckinAlertOff stops the notification of an account's daily check-in
+	// that magpie's own tries haven't got through, or that needs the user
+	// (join_xin on X); it is told unless turned off.
+	CheckinAlertOff bool `json:"checkinAlertOff,omitempty"`
 	// TurnDoneAlert is how many seconds an agent's turn runs, from the
 	// user's prompt to its last reply, before magpie says it is done with a
 	// notification (itieniu on X): a long task set going while the user
@@ -1314,6 +1338,15 @@ type Settings struct {
 	DingTalkWebhook string `json:"dingtalkWebhook,omitempty"`
 	DingTalkSecret  string `json:"dingtalkSecret,omitempty"`
 	ServerChanKey   string `json:"serverChanKey,omitempty"`
+	// NtfyTopic is the topic alerts are published to on an ntfy server
+	// (KFCMacdonald_s on X), NtfyServer that server's address ("" is
+	// https://ntfy.sh) and NtfyToken an access token (tk_…) of that server's,
+	// for a topic that asks for one. Whoever knows a topic can read it, so it
+	// is a secret as the token is, kept as the Telegram token is; the server
+	// is none, and stays with the token made for it.
+	NtfyServer string `json:"ntfyServer,omitempty"`
+	NtfyTopic  string `json:"ntfyTopic,omitempty"`
+	NtfyToken  string `json:"ntfyToken,omitempty"`
 	// PlainNames has the model lists magpie gives agents name each model
 	// by its name alone, without its provider's or "routing group" after it
 	// (#335) — but for two in one list that would read the same, which keep
@@ -1473,6 +1506,12 @@ type Settings struct {
 	// sends them, else a model's id (provider/model, group/<id>). Codex's
 	// own Settings › Configuration › Homepage suggestions turns them off.
 	CodexSuggestions string `json:"codexSuggestions,omitempty"`
+	// CodexSmallModel stands in for the small model Codex writes its
+	// memories and finds its prompt suggestions with (gpt-6-luna) where no
+	// provider of the conversation's serves it: a model's id
+	// (provider/model, group/<id>). "", the default, leaves a memory on
+	// the conversation's own model and a suggestion as asked.
+	CodexSmallModel string `json:"codexSmallModel,omitempty"`
 	// FullContext has Codex, Claude Code and Grok Build told a model's whole context
 	// window. Off, a window above WorkingWindow is told as WorkingWindow,
 	// so they compact a long conversation there instead of sending ever
@@ -2486,7 +2525,7 @@ var (
 	TotalCurrencies = []string{"usd", "cny"}
 	// Warmups are CodexWarmup's and ClaudeWarmup's values,
 	// off as "".
-	Warmups = []string{"", "week", "all"}
+	Warmups = []Warmup{"", "week", "all"}
 	// TrayEvery are TrayUsageEvery's values, in minutes.
 	TrayEvery = []int{1, 3, 5, 10, 30}
 	// QuotaEveries are QuotaEvery's values, in minutes; 0 is off.
@@ -2832,7 +2871,7 @@ func (s *Settings) KeepOwn(cur Settings) {
 	s.TrayNoActivity = cur.TrayNoActivity
 	s.GatewayMode = cur.GatewayMode
 	s.NoWSLAgents = cur.NoWSLAgents
-	s.QuotaReads, s.QuotaEvery = cur.QuotaReads, cur.QuotaEvery
+	s.QuotaReads, s.ClaudeReads, s.QuotaEvery = cur.QuotaReads, cur.ClaudeReads, cur.QuotaEvery
 	s.NoAccountDiscovery = cur.NoAccountDiscovery
 	s.LAN, s.AllowIPs, s.MTLS, s.HTTPS = cur.LAN, cur.AllowIPs, cur.MTLS, cur.HTTPS
 	s.Tunnels, s.LocalKey = cur.Tunnels, cur.LocalKey
@@ -3040,6 +3079,27 @@ func defaultSettings() Settings {
 	return s
 }
 
+// defaultsRef is defaultSettings for Ref: the same one until the default
+// text size is another.
+func defaultsRef() *Settings {
+	if s := lastDefaults.Load(); s != nil && s.TextSize == DefaultTextSize() {
+		return s
+	}
+	return newDefaults()
+}
+
+// newDefaults is not inlined: its Settings by value, 4 KB, were on the
+// stack of every read.
+//
+//go:noinline
+func newDefaults() *Settings {
+	s := defaultSettings()
+	lastDefaults.Store(&s)
+	return &s
+}
+
+var lastDefaults atomic.Pointer[Settings]
+
 func defaultSettingsOwned() Settings {
 	d := defaultSharedBase()
 	s := d.s
@@ -3050,27 +3110,51 @@ func defaultSettingsOwned() Settings {
 	return s
 }
 
-func Shared() Settings {
+func Shared() Settings { return *Ref() }
+
+// Ref is Shared read in place, for a caller on a request's path or one
+// that reads a field or two: Settings are some 5 KB, and copying them out
+// for one field, a few dozen times a request, was 3% of a short request's
+// CPU. What it points at is everyone's and is never written again once
+// given: read only, its fields included (TestNobodyWritesWhatRefGives).
+// A change of the file gives another.
+func Ref() *Settings {
 	fileMu.RLock()
 	defer fileMu.RUnlock()
 	b, err := filememo.Read("settings", pathNow(), func(b []byte) ([]byte, error) { return b, nil })
 	if err != nil {
 		if os.IsNotExist(err) {
-			return defaultSettings()
+			return defaultsRef()
 		}
-		return load()
-	}
-	if s, ok := sharedFor(b); ok {
+		s, _ := owned()
 		return s
 	}
+	if s := sharedFor(b); s != nil {
+		return s
+	}
+	return refParsed(b)
+}
+
+// refParsed is Ref of b, which isn't parsed yet, and owned a copy of
+// loadChecked's. Each has a frame of its own, for the Settings by value on
+// the way: 4 KB each, on the stack of every reader otherwise, a gateway
+// request's among them, though it finds them parsed.
+//
+//go:noinline
+func refParsed(b []byte) *Settings {
 	s, err := parse(b)
-	if err != nil {
-		return s
+	if err == nil {
+		if s := sharedFor(b); s != nil {
+			return s
+		}
 	}
-	if s, ok := sharedFor(b); ok {
-		return s
-	}
-	return s
+	return &s
+}
+
+//go:noinline
+func owned() (*Settings, error) {
+	s, err := loadChecked()
+	return &s, err
 }
 
 // SharedChecked is Shared with LoadChecked's error: the settings without
@@ -3079,18 +3163,60 @@ func Shared() Settings {
 // allow list asks on every request the GUI and gateway serve, and a copy
 // each time was most of what a state poll's Settings cost.
 func SharedChecked() (Settings, error) {
+	s, err := RefChecked()
+	return *s, err
+}
+
+// RefChecked is SharedChecked read in place, as Ref is Shared's: never
+// nil, with an error too, and read only.
+func RefChecked() (*Settings, error) {
 	fileMu.RLock()
 	defer fileMu.RUnlock()
 	if !writing {
 		if b, err := filememo.Read("settings", pathNow(), func(b []byte) ([]byte, error) { return b, nil }); err == nil {
-			if s, ok := sharedFor(b); ok {
+			if s := sharedFor(b); s != nil {
 				return s, nil
 			}
 		} else if os.IsNotExist(err) {
-			return defaultSettings(), nil
+			return defaultsRef(), nil
 		}
 	}
-	return loadChecked()
+	return owned()
+}
+
+// RefWhole is Ref for who acts on a change of the settings: settings.json as
+// it parses whole, or a new install's with no file, and nil for anything
+// else. RefChecked gives a file cut short or emptied (an editor halfway
+// through its save) as its last good generation, the settings of a save
+// earlier, which is no change the user made. Read only, as Ref is.
+func RefWhole() *Settings {
+	fileMu.RLock()
+	defer fileMu.RUnlock()
+	b, err := filememo.Read("settings", pathNow(), func(b []byte) ([]byte, error) { return b, nil })
+	if os.IsNotExist(err) {
+		return defaultsRef()
+	}
+	if err != nil {
+		return nil
+	}
+	s := sharedFor(b)
+	if s == nil {
+		_, _ = parse(b) // what parses whole is sharedFor's from here on
+		s = sharedFor(b)
+	}
+	return s
+}
+
+// Counted is what the user lets magpie send of itself once a day
+// (internal/stats): that it is used, and with it what it is used with.
+// Settings that can't be read may hold their No, so they let neither go:
+// Shared's defaults for such a file would say yes to both.
+func Counted() (used, with bool) {
+	s, err := RefChecked()
+	if err != nil {
+		return false, false
+	}
+	return !s.NoStats, !s.NoStats && !s.NoUsageStats
 }
 
 // SharedModelIDs is Shared().ModelIDs, read for each model a list is
@@ -3164,18 +3290,38 @@ type pathMemo struct {
 
 var lastPath atomic.Pointer[pathMemo]
 
-// sharedFor is the shared Settings parse keeps for contents b, when it
-// keeps them.
-func sharedFor(b []byte) (Settings, bool) {
+// sharedFor is the shared Settings parse keeps for contents b, nil when it
+// keeps others. The last ones given are found without parsed's lock, which
+// requests at once waited for each other on, and b is most often the very
+// bytes they were read from (filememo gives the same ones until the file
+// changes), which bytes.Equal sees without reading them.
+func sharedFor(b []byte) *Settings {
+	if m := sharedLast.Load(); m != nil && bytes.Equal(m.raw, b) {
+		if len(b) > 0 && &m.raw[0] != &b[0] { // read again, the same: these are what comes next
+			sharedLast.CompareAndSwap(m, &sharedAt{b, m.s})
+		}
+		return m.s
+	}
 	parsed.Lock()
 	defer parsed.Unlock()
 	if parsed.raw == nil || !bytes.Equal(parsed.raw, b) {
-		return Settings{}, false
+		return nil
 	}
-	if !parsed.normed {
-		parsed.norm, parsed.normed = parsed.s.clone().normal().clone(), true
+	if parsed.norm == nil {
+		s := parsed.s.clone().normal().clone()
+		parsed.norm = &s
 	}
-	return parsed.norm, true
+	sharedLast.Store(&sharedAt{b, parsed.norm})
+	return parsed.norm
+}
+
+// sharedLast is what sharedFor gave last. parse drops it with parsed's.
+var sharedLast atomic.Pointer[sharedAt]
+
+// sharedAt is the Settings contents raw read as.
+type sharedAt struct {
+	raw []byte
+	s   *Settings
 }
 
 // load is called with fileMu held for reading or writing.
@@ -3233,10 +3379,9 @@ func (s Settings) settleDock() Settings {
 // bytes themselves, so only the same contents read as the same settings.
 var parsed struct {
 	sync.Mutex
-	raw    []byte
-	s      Settings
-	norm   Settings
-	normed bool
+	raw  []byte
+	s    Settings
+	norm *Settings // given out (Ref), so never written: other contents get another
 }
 
 // Parse is settings.json's contents b read as Load reads them, for a
@@ -3263,7 +3408,8 @@ func parse(b []byte) (Settings, error) {
 		// only what parsed whole is kept: a last good generation read in
 		// its place is read again, as is a file that can't be read at all
 		parsed.Lock()
-		parsed.raw, parsed.s, parsed.norm, parsed.normed = bytes.Clone(b), s, Settings{}, false
+		parsed.raw, parsed.s, parsed.norm = bytes.Clone(b), s, nil
+		sharedLast.Store(nil)
 		parsed.Unlock()
 		return s.clone().normal(), nil
 	}
@@ -3285,6 +3431,22 @@ var parses atomic.Int64
 // for a test that a look holding the settings doesn't read them again for
 // each thing it looks at.
 func Parses() int64 { return parses.Load() }
+
+// Warmup accepts the old switch as well as the choice of windows.
+// Only the two warm-up fields admit a boolean in place of a string.
+type Warmup string
+
+func (w *Warmup) UnmarshalJSON(b []byte) error {
+	switch string(b) {
+	case "true":
+		*w = "all"
+	case "false":
+		*w = ""
+	default:
+		return json.Unmarshal(b, (*string)(w))
+	}
+	return nil
+}
 
 // validSettings is settings.json's contents read as Settings.
 func validSettings(b []byte) bool {
@@ -3311,7 +3473,7 @@ func CheckProxy(p string) error {
 	}
 	if IsSSHAddress(raw) {
 		// a login goes with it, which an address alone can't hold
-		return fmt.Errorf("an SSH server is added as a saved proxy: Settings › Network › Add proxy › SSH")
+		return fmt.Errorf("an SSH server is added as a saved proxy: Settings › Network and sharing › Add proxy › SSH")
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || !slices.Contains([]string{"http", "https", "socks5", "socks5h"}, u.Scheme) {
@@ -3901,6 +4063,11 @@ func saveOwn(s Settings, recording, reads bool) error {
 			return fmt.Errorf("a warm-up's time of day must look like 06:00, not %q", at)
 		}
 	}
+	for _, span := range []string{s.CodexWarmQuiet, s.ClaudeWarmQuiet} {
+		if _, _, ok := ClockSpan(span); span != "" && !ok {
+			return fmt.Errorf("the hours without a warm-up must look like 01:00-06:00, not %q", span)
+		}
+	}
 	for _, of := range []map[string]string{s.CodexWarmAtOf, s.ClaudeWarmAtOf} {
 		for user, at := range of {
 			if _, _, ok := Clock(at); at != "off" && !ok {
@@ -3967,6 +4134,9 @@ func saveOwn(s Settings, recording, reads bool) error {
 	if s.BusyLoad < 0 || s.BusyLoad >= BusyLoadMost {
 		return fmt.Errorf("busy models go last over a load from 1 to %d%%, or 0 for off, not %d", BusyLoadMost-1, s.BusyLoad)
 	}
+	if s.CardColumns < 0 || s.CardColumns > MaxCardColumns {
+		return fmt.Errorf("the allowance cards stand in 1 to %d columns, or 0 for as many as fit, not %d", MaxCardColumns, s.CardColumns)
+	}
 	if s.DayStart < 0 || s.DayStart > 6 {
 		return fmt.Errorf("a day starts at an hour from 0 to 6, not %d", s.DayStart)
 	}
@@ -4006,6 +4176,9 @@ func saveOwn(s Settings, recording, reads bool) error {
 	if err := CheckServerChan(s.ServerChanKey); err != nil {
 		return err
 	}
+	if err := CheckNtfy(s.NtfyServer, s.NtfyTopic, s.NtfyToken); err != nil {
+		return err
+	}
 	if math.IsNaN(s.BalanceAlert) || math.IsInf(s.BalanceAlert, 0) || s.BalanceAlert < 0 {
 		return fmt.Errorf("a balance alert is at an amount of 0 or more (0 for off), not %v", s.BalanceAlert)
 	}
@@ -4017,6 +4190,9 @@ func saveOwn(s Settings, recording, reads bool) error {
 	}
 	if s.QuotaReads != "" && s.QuotaReads != "asked" {
 		return fmt.Errorf(`allowances are read "" (whenever magpie needs them) or "asked" (only when asked), not %q`, s.QuotaReads)
+	}
+	if s.ClaudeReads != "" && s.ClaudeReads != "asked" {
+		return fmt.Errorf(`Claude's allowance is read "" (as the others are) or "asked" (only when asked), not %q`, s.ClaudeReads)
 	}
 	if err := CheckPort(s.Port); err != nil {
 		return err
@@ -4141,6 +4317,10 @@ func saveOwn(s Settings, recording, reads bool) error {
 	if s.CodexSuggestions != "" && !strings.Contains(s.CodexSuggestions, "/") {
 		return fmt.Errorf("the model for Codex's prompt suggestions must be a model's id such as deepseek/deepseek-v4, not %q", s.CodexSuggestions)
 	}
+	s.CodexSmallModel = strings.TrimSpace(s.CodexSmallModel)
+	if s.CodexSmallModel != "" && !strings.Contains(s.CodexSmallModel, "/") {
+		return fmt.Errorf("the stand-in for Codex's small model must be a model's id such as deepseek/deepseek-v4, not %q", s.CodexSmallModel)
+	}
 	s.DesktopSubagentEffort = strings.ToLower(strings.TrimSpace(s.DesktopSubagentEffort))
 	if e := s.DesktopSubagentEffort; e != "" && (!slices.Contains(catalog.EffortRank, e) || e == "ultra") {
 		return fmt.Errorf("%q is not a reasoning effort for Claude Desktop's subagents", e)
@@ -4186,8 +4366,8 @@ func saveOwn(s Settings, recording, reads bool) error {
 		}
 	}
 	s.VideoGen = strings.TrimSpace(s.VideoGen)
-	if s.VideoGen != "" && !strings.Contains(s.VideoGen, "/") {
-		return fmt.Errorf("the video generation model must be a model's id such as grok/grok-imagine-video, not %q", s.VideoGen)
+	if s.VideoGen != "" && s.VideoGen != "off" && !strings.Contains(s.VideoGen, "/") {
+		return fmt.Errorf("the video generation model must be a model's id such as grok/grok-imagine-video, or off, not %q", s.VideoGen)
 	}
 	rules, err := redact.CheckRules(s.RedactRules)
 	if err != nil {
@@ -4374,6 +4554,7 @@ func (s Settings) normal() Settings {
 			*w.at = (*w.ats)[0]
 		}
 	}
+	s.CodexWarmQuiet, s.ClaudeWarmQuiet = oneSpan(s.CodexWarmQuiet), oneSpan(s.ClaudeWarmQuiet)
 	// the check-in's time of day, as 09:00 whichever way it came
 	s.CheckinAt = strings.TrimSpace(s.CheckinAt)
 	if h, m, ok := Clock(s.CheckinAt); ok {
@@ -4404,6 +4585,7 @@ func (s Settings) normal() Settings {
 	s.PushoverToken, s.PushoverUser = strings.TrimSpace(s.PushoverToken), strings.TrimSpace(s.PushoverUser)
 	s.DingTalkWebhook, s.DingTalkSecret = strings.TrimSpace(s.DingTalkWebhook), strings.TrimSpace(s.DingTalkSecret)
 	s.ServerChanKey = strings.TrimSpace(s.ServerChanKey)
+	s.NtfyServer, s.NtfyTopic, s.NtfyToken = NormalNtfy(s.NtfyServer, s.NtfyTopic, s.NtfyToken)
 	// a reply's model name: memberModel, as a magpie before replyModel
 	// kept it, when replyModel isn't set, and kept beside it for that
 	// magpie
@@ -4516,6 +4698,9 @@ func ids(in []string) []string {
 	}
 	return out
 }
+
+// MaxCardColumns is the most CardColumns can be.
+const MaxCardColumns = 4
 
 // CardParts are what CardHide can leave off an allowance card, in the order
 // the card shows them.

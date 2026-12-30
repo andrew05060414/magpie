@@ -225,7 +225,7 @@ func t3code(home string) *Agent {
 			return claudeCloud(at, settings)
 		},
 		Fields: []Field{{
-			Key: "provider", Label: "provider",
+			Key: "provider", Label: "provider", Wire: true,
 			Get: func() string {
 				if wired() {
 					return magpieID
@@ -612,10 +612,11 @@ func t3CodexPut(path, gw string) error {
 }
 
 // t3CodexCatalogPut writes the models picked for T3 Code as Codex's
-// catalog for magpie's Codex instance, when it changed.
+// catalog for magpie's Codex instance, when it changed. Codex reads it, so
+// it has Codex's own levels, Ultra and Persistent, as well (#11036).
 func t3CodexCatalogPut(path string) error {
 	cat := t3CodexCatalog(path)
-	b := codexcat.CatalogAt(magpieModels("t3code"), "")
+	b := codexcat.CatalogAt(codexCatalogModels("t3code"), "")
 	if cur, err := os.ReadFile(cat); err == nil && bytes.Equal(cur, b) {
 		return nil
 	}
@@ -638,6 +639,8 @@ func t3CodexSync(path, gw string) error {
 	return syncJSON(path, t3CodexInstance, func() any { return t3CodexMerged(path, gw) })
 }
 
+var noticeT3CodexOff = newNotice("T3 Code's magpie · Codex launch arguments ({file}) no longer reach magpie's gateway at {gateway}.")
+
 // t3CodexOff says when magpie's Codex instance no longer reaches the
 // gateway at gw: its launch arguments lost magpie's base URL, or name
 // another address that isn't a way to magpie (reachesMagpie: a proxy the
@@ -651,7 +654,7 @@ func t3CodexOff(path, gw string) string {
 	if v := t3CodexBaseOf(args); v == want || v != "" && reachesMagpie(v, want) {
 		return ""
 	}
-	return "T3 Code's magpie · Codex launch arguments (" + filepath.Base(path) + ") no longer reach magpie's gateway at " + gw
+	return noticeT3CodexOff.say("file", filepath.Base(path), "gateway", gw)
 }
 
 // t3CodexBaseOf is the base URL the -c overrides in launchArgs give

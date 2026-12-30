@@ -184,7 +184,7 @@ func modelTakes(kind, v string) bool {
 	}
 	switch kind {
 	case "SECRET":
-		return len(v) >= 8 && !madeID(v) && !namesThing(v) && !versionValue(v) && !mathValue(v) && !charClassValue(v)
+		return len(v) >= 8 && !madeID(v) && !namesThing(v) && !versionValue(v) && !mathValue(v) && !charClassValue(v) && !fileMode(v)
 	case "PERSON":
 		// (an ordinary Chinese word, 文案 or 关键词, is left where it is
 		// read: zhWordNotName)
@@ -387,7 +387,7 @@ func withModel(o Options, texts []string) Options {
 // have (van, de, bin): "local LLM", "User yetone" and claudeKeychain are
 // a program's or a log's words.
 func modelFits(s string, a, b int, kind string, args bool) bool {
-	if a > 0 && wordByte(s[a-1]) && wordByte(s[a]) || b < len(s) && wordByte(s[b-1]) && wordByte(s[b]) {
+	if a > 0 && wordByte(s[a-1]) && wordByte(s[a]) && !afterEscape(s, a) || b < len(s) && wordByte(s[b-1]) && wordByte(s[b]) {
 		return false
 	}
 	v := s[a:b]

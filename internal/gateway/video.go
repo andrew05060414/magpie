@@ -305,11 +305,11 @@ func markedKey(p provider.Provider, by string) (provider.Provider, bool) {
 
 // videomaker is the model a request that names none makes its video with:
 // the Settings' VideoGen while it resolves, else AutoVideomaker's, unless
-// the Settings turned image generation off, which turns video off with
-// it. None when it is off or no provider makes videos.
+// the Settings turned video generation off, or image generation, which
+// turns video off with it. None when it is off or no provider makes videos.
 func videomaker() (string, bool) {
 	st := settings.Load()
-	if st.ImageGen == "off" {
+	if st.ImageGen == "off" || st.VideoGen == "off" {
 		return "", false
 	}
 	if v := st.VideoGen; v != "" && VideomakerMissingOf(v) == "" {
@@ -338,7 +338,7 @@ func VideomakerMissing() string { return VideomakerMissingOf(provider.HeldSettin
 // no longer marks a video model, #1399). A routing group resolves while
 // one of its members makes videos.
 func VideomakerMissingOf(v string) string {
-	if v == "" {
+	if v == "" || v == "off" {
 		return ""
 	}
 	if provider.IsGroupRef(v) {
@@ -433,22 +433,41 @@ func bareVideomaker(name string) (provider.Provider, string, bool) {
 	if strings.Contains(name, "/") {
 		return provider.Provider{}, "", false
 	}
-	for _, p := range provider.All() {
+	all := provider.All()
+	var best provider.Provider
+	bestModel := ""
+	bestRank := bareMediaRankNone
+	consider := func(p provider.Provider, model string) bool {
+		rank := videoRank(p, model)
+		if rank < bestRank {
+			best, bestModel, bestRank = p, model, rank
+		}
+		return bestRank == bareMediaRankOpen
+	}
+	for _, p := range all {
 		if !p.On() || p.DecideOnly() {
 			continue
 		}
 		for _, m := range Videomakers(p) {
 			if m.ID == name {
-				return p, name, true
+				if consider(p, name) {
+					return best, bestModel, true
+				}
+				break
 			}
 		}
 	}
 	// any grok-imagine-video*, as videosCreate takes with the provider
 	// named: the vendor's newer ones work before magpie lists them (#1857)
-	for _, p := range provider.All() {
+	for _, p := range all {
 		if p.On() && !p.DecideOnly() && drawsGrok(p) && strings.HasPrefix(name, grokVideoFamily) {
-			return p, name, true
+			if consider(p, name) {
+				return best, bestModel, true
+			}
 		}
+	}
+	if bestRank < bareMediaRankNone {
+		return best, bestModel, true
 	}
 	return provider.Provider{}, "", false
 }
@@ -851,6 +870,12 @@ func grokVideoBody(model string, f filming) ([]byte, error) {
 	if res := videoResolution(model, f.Size); res != "" {
 		req["resolution"] = res
 	}
+	// the API's own names for them, as the caller gave them
+	for _, k := range []string{"aspect_ratio", "resolution"} {
+		if s, ok := f.Extra[k].(string); ok && strings.TrimSpace(s) != "" {
+			req[k] = strings.TrimSpace(s)
+		}
+	}
 	if f.Start != nil {
 		req["image"] = map[string]string{"url": f.Start.dataURL()}
 	}
@@ -1040,11 +1065,27 @@ func remoteVideoID(p provider.Provider, theirs string, t time.Time) string {
 	return videoID(p, base64.RawURLEncoding.EncodeToString([]byte(theirs)), t)
 }
 
-// theirVideoID is the other magpie's id of a video, from remoteVideoID's.
-func theirVideoID(vendorID string) string {
-	b, _ := base64.RawURLEncoding.DecodeString(vendorID)
-	return string(b)
+// theirVideoID is the vendor's own id of a video, from remoteVideoID's and
+// customVideoID's, and whether it names one (oneVideo): the caller wrote it.
+func theirVideoID(vendorID string) (string, bool) {
+	b, err := base64.RawURLEncoding.DecodeString(vendorID)
+	return string(b), err == nil && oneVideo(string(b))
 }
+
+// oneVideo reports whether id, a vendor's, names one video under its
+// videos path. An empty one asks for the list of every video of the
+// account, whoever had it made, and so does "." at a vendor that cleans a
+// path; ".." climbs out of the videos. A slash may stand in an id.
+func oneVideo(id string) bool {
+	for _, part := range strings.FieldsFunc(id+" ", func(r rune) bool { return r == '/' || r == '\\' }) {
+		if p := strings.TrimSpace(part); p == "." || p == ".." {
+			return false
+		}
+	}
+	return strings.Trim(id, `/\ `) != ""
+}
+
+var errNotOneVideo = errors.New("that isn't the id of a video magpie is making")
 
 // remoteVideoBody is f as another magpie's videos API takes it: OpenAI's,
 // the images as data URLs.
@@ -1122,8 +1163,12 @@ func grokVideosRoot(p provider.Provider) string {
 
 // remoteVideoURL is where another magpie, or a provider's OpenAI-shaped
 // videos API, answers for a video, with suffix ("" or "/content").
-func remoteVideoURL(p provider.Provider, vendorID, suffix string) string {
-	return videoBase(p) + "/videos/" + url.PathEscape(theirVideoID(vendorID)) + suffix
+func remoteVideoURL(p provider.Provider, vendorID, suffix string) (string, error) {
+	theirs, ok := theirVideoID(vendorID)
+	if !ok {
+		return "", errNotOneVideo
+	}
+	return videoBase(p) + "/videos/" + url.PathEscape(theirs) + suffix, nil
 }
 
 // videoStatus asks the vendor how a video is going.
@@ -1179,7 +1224,7 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	who := callerOf(r)
 	call := Call{Time: start, From: provider.Chat, Agent: who.agent, Via: who.via, Model: f.Model, headers: headerLogOf(r.Context())}
-	usage.Saw(agentOf(r))
+	sawAgent(agentOf(r))
 	fail := func(code int, msg string) {
 		call.Status, call.Error, call.Millis = code, msg, time.Since(start).Milliseconds()
 		writeError(w, provider.Chat, code, msg)
@@ -1194,21 +1239,25 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 	if f.Model == "" {
 		m, ok := videomaker()
 		if !ok {
+			if st := settings.Ref(); st.VideoGen == "off" && st.ImageGen != "off" {
+				refuse(400, videoOffSays+", or name one")
+				return
+			}
 			refuse(400, "no model to make videos with: sign in to a Grok subscription or set up a provider that makes videos (a MiniMax API key makes them with MiniMax-H3), and leave Settings → Models → Images → Image generation on, or name one")
 			return
 		}
 		f.Model, call.Model = m, m
 	}
 	p, model, ok := mediaGroupFirst(f.Model, provider.KindVideo)
+	if !ok && !provider.IsGroupRef(f.Model) && !strings.Contains(f.Model, "/") {
+		p, model, ok = bareVideomaker(f.Model)
+	}
 	if !ok {
 		p, model, ok = provider.Resolve(f.Model)
 	}
 	if !ok {
-		p, model, ok = bareVideomaker(f.Model)
-	}
-	if !ok {
 		if off, isOff := provider.SwitchedOff(f.Model); isOff && nameTold(r, f.Model) {
-			refuse(404, switchedOff(off, f.Model))
+			refuse(404, switchedOff(r, off, f.Model))
 			return
 		}
 		refuse(404, fmt.Sprintf("magpie knows no model %q to make videos with", f.Model))
@@ -1218,7 +1267,7 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 	if !isGroup {
 		g, ms, isGroup = groupToMake(f.Model, p, model, func(ref string) (provider.Group, []provider.Member, bool) {
 			return mediaMembers(ref, provider.KindVideo)
-		})
+		}, videoRank)
 	}
 	if isGroup {
 		r = heldByGroup(r, g) // held to the group's accounts, if it is
@@ -1251,6 +1300,11 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 			refuse(st, msg)
 			return
 		}
+		var reserved []provider.RuleOnly
+		if ms, reserved = provider.RuleOnlyOut(g, ms, provider.NoRules); len(ms) == 0 && len(reserved) > 0 {
+			refuse(400, ruleOnlyError(f.Model, reserved)) // rules are for chats
+			return
+		}
 		var keeps map[string]bool
 		if keyHeld {
 			keeps = groupKeeps(keyWho, g, ms)
@@ -1273,6 +1327,7 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 	if !unmaskedMembers(tries) {
 		var unmask func()
 		w, f.Prompt, unmask, hits, err = redactedPromptHits(r.Context(), w, f.Prompt)
+		keepURLs(w)
 		defer unmask()
 		// the fields passed on as they came are masked as the prompt is: a
 		// negative_prompt is the user's text all the same
@@ -1307,6 +1362,7 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 	if n > 0 && f.Prompt == prompt { // the prompt's mask wraps w already
 		var done func()
 		w, done = restoring(w)
+		keepURLs(w)
 		defer done()
 	}
 	ctx, cancel := drawWithin(withSide(r.Context(), side), videoTimeout)
@@ -1363,7 +1419,7 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 	side.end(p, model, call.Status, err, Usage{})
 	var cost *float64 // by the seconds asked, at the resolution (tmr11235 on X)
 	if err == nil {
-		cost = mediaCost(p, model, start, filmUse(model, f))
+		cost = mediaCost(p, model, start, v.as.on(filmUse(model, f)))
 	}
 	rec := usage.Record{RouteID: side.id(), Operation: "generate_content", Time: start, Agent: call.Agent, Via: call.Via, Provider: p.ID, Host: p.Where(), Model: model, Requested: call.Model, ProviderAccount: accountOf(p),
 		Millis: call.Millis, Status: call.Status, Session: sessionOf(r.Header), OwnCost: cost}
@@ -1417,6 +1473,7 @@ type videoStart struct {
 	// onKey: started on one of keys on plans of their own, which its id
 	// names (keyMark) to be asked after on, at that plan's endpoint
 	onKey bool
+	as    filmedAs
 }
 
 // startVideo starts f's video on p's model: at another magpie's videos
@@ -1547,7 +1604,7 @@ func (s *Server) startVideo(ctx context.Context, r *http.Request, p provider.Pro
 		at, field = dashScopeVideoURL(p), "task_id"
 	case workbuddy:
 		var err error
-		if body, err = s.wbVideoBody(ctx, own, wb, f); err != nil {
+		if body, v.as, err = s.wbVideoBody(ctx, own, wb, f); err != nil {
 			return v, 400, err
 		}
 		at, field = strings.TrimRight(p.Base(provider.Chat), "/")+"/videos/generations", "task_id"
@@ -1566,14 +1623,14 @@ func (s *Server) startVideo(ctx context.Context, r *http.Request, p provider.Pro
 	b, code, err := s.sendWith(ctx, p, http.MethodPost, at, "application/json", body, true, extra)
 	for {
 		if err == nil {
-			servedSideKey(cand)
-			servedMedia(cand)
+			servedSideKey(&cand)
+			servedMedia(&cand)
 			break
 		}
 		suspended := false
 		if ctx.Err() == nil {
-			suspended = !cand.off && azureSuspended(cand, code)
-			s.restSuspendedSide(cand, code, err.Error())
+			suspended = !cand.off && azureSuspended(&cand, code)
+			s.restSuspendedSide(&cand, code, err.Error())
 		}
 		// a key answering 404 that it doesn't serve the model, or an Azure
 		// key that just rested suspended (#10844), hands it to the next
@@ -1625,7 +1682,7 @@ func videoAsker(r *http.Request, p provider.Provider) (provider.Provider, string
 		return p, ""
 	}
 	if !p.IsRemoteMagpie() && (filmsOpenAI(p) || filmsMiniMax(p) || filmsDashScope(p) || filmsWorkBuddy(p) || arkMedia(p) && len(customVideomakers(p)) > 0) {
-		if p.Key == "" && p.Account == nil && !who.Bars(p.ID) || accountAllowed(who, candidate{p: p}) {
+		if p.Key == "" && p.Account == nil && !who.Bars(p.ID) || accountAllowed(who, &candidate{p: p}) {
 			return p, ""
 		}
 		return p, keyAccountsError(who, p.ID)
@@ -1655,7 +1712,11 @@ func videoModelHeld(r *http.Request, p provider.Provider, model string) string {
 // magpie's, a provider's) is going, with this magpie's id for it, and the
 // model making it as that API names it.
 func (s *Server) openAIVideo(ctx context.Context, p provider.Provider, vendorID, id string) (map[string]any, string, int, error) {
-	b, code, err := s.sendAs(ctx, p, http.MethodGet, remoteVideoURL(p, vendorID, ""), "", nil, true)
+	at, err := remoteVideoURL(p, vendorID, "")
+	if err != nil {
+		return nil, "", 404, err
+	}
+	b, code, err := s.sendAs(ctx, p, http.MethodGet, at, "", nil, true)
 	if err != nil {
 		return nil, "", code, err
 	}
@@ -1671,6 +1732,7 @@ func (s *Server) openAIVideo(ctx context.Context, p provider.Provider, vendorID,
 func (s *Server) videosGet(w http.ResponseWriter, r *http.Request) {
 	// A later poll can echo the prompt masked when the video was created.
 	w, done := restoring(w)
+	keepURLs(w)
 	defer done()
 	id := r.PathValue("id")
 	p, vendorID, started, err := videoMaker(id)
@@ -1852,7 +1914,12 @@ func videoType(head []byte, said string, ark map[string]any) string {
 // hasn't.
 func (s *Server) remoteVideoContent(ctx context.Context, w http.ResponseWriter, p provider.Provider, vendorID string) {
 	ctx = p.Via(ctx)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, remoteVideoURL(p, vendorID, "/content"), nil)
+	at, err := remoteVideoURL(p, vendorID, "/content")
+	if err != nil {
+		writeError(w, provider.Chat, 404, err.Error())
+		return
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, at, nil)
 	if err != nil {
 		writeError(w, provider.Chat, 502, err.Error())
 		return
@@ -1889,7 +1956,13 @@ func (s *Server) remoteVideoContent(ctx context.Context, w http.ResponseWriter, 
 		writeError(w, provider.Chat, res.StatusCode, nameOnce(p, said))
 		return
 	}
-	w.Header().Set("Content-Type", cmp.Or(res.Header.Get("Content-Type"), "video/mp4"))
+	ctype := cmp.Or(res.Header.Get("Content-Type"), "video/mp4")
+	w.Header().Set("Content-Type", ctype)
+	notAPage(w.Header())
+	if mt, _, err := mime.ParseMediaType(ctype); err == nil && strings.HasPrefix(mt, "video/") {
+		// opened on its own it plays: a browser's player needn't be boxed in
+		w.Header().Del("Content-Security-Policy")
+	}
 	if res.ContentLength > 0 {
 		w.Header().Set("Content-Length", strconv.FormatInt(res.ContentLength, 10))
 	}

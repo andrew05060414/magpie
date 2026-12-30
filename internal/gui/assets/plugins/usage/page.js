@@ -3,6 +3,11 @@
 // first page.
 let usageHidOpen = false; // the hidden agents shown under their line
 
+// the Codexes here before 0.163 or of no known version, said on the Context
+// tab (context.js) and over an agent's compacting (agentcompact.js): here,
+// as the tray panel has the second without the first's script
+window.codexHeld = (held) => t("{who}: the share needs Codex 0.163 or later; until it's updated magpie writes only async_compaction = true, at 65%", { who: held.map((r) => t({ app: "Codex app", ide: "Codex editor extension", wsl: "Codex in WSL" }[r.kind] || "Codex CLI") + (r.version ? " " + r.version : "")).join(", ") });
+
 // What was read back from the archive, by "<date>/<id>": the archive's
 // copy, or {busy} while it is read, or {error}.
 const archivedCalls = new Map();
@@ -193,7 +198,8 @@ const usageZoneQ = () => (usageZone() ? "&tz=" + encodeURIComponent(usageZone())
 const USAGE_VIAS = [["all", "All"], ["through", "Through magpie"]];
 let usageVia = "all";
 try { const v = localStorage.getItem("magpie.usageVia"); if (v === "all" || v === "through") usageVia = v; } catch {}
-const usageViaQ = () => (usageVia === "all" ? "&via=all" : "");
+// Neither opening nor refreshing the Overview uses per-session rows.
+const usageViaQ = () => (usageVia === "all" ? "&via=all" : "") + "&sessions=0";
 
 // rangeSignal is the signal of the reads made for a range or period that
 // kind's page shows. The page's pickers stay live while it loads, and a
@@ -301,6 +307,33 @@ function loginUsageOf(agent) {
     })();
   }
   return u.data;
+}
+
+// the readings in: the open editor's accounts drawn again, not the page
+// and the editor around them (#5310); the focus kept on the same control
+// of the same account (by its first class: a refresh pressed is busy), as
+// the readings add controls before it. A question asked over the editor
+// (confirmAsk: Codex's Sign out, a reset) is left up: both ways out of it
+// draw the editor, with the readings, again (#3943)
+function redrawAccounts(agent) {
+  const p = provById(editing);
+  if (p?.account?.agent !== agent || confirmAsk?.isConnected || $(".editor .rename-in, .editor input:focus, .signing.import textarea:focus")) return;
+  const old = !accountArranging && !providerArranging && $("#modal:not(.out) .editor .accts:not(.keys)");
+  if (!old) return renderProviders(true);
+  const f = document.activeElement, id = old.contains(f) && f.closest(".acc")?.dataset.accountId;
+  const same = (l) => [...(l.querySelector(`[data-account-id="${CSS.escape(id)}"]`)?.getElementsByTagName(f.tagName) || [])].filter((x) => x.classList[0] == f.classList[0]);
+  const at = id ? same(old).indexOf(f) : -1, list = renderAccounts(p.account, p), body = old.closest(".ebody"), top = body?.scrollTop;
+  // one still to come keeps its bars: the loading bird may be on them
+  window.skelKeep?.(old, list);
+  old.replaceWith(list);
+  // the place kept, as a full draw keeps it: the focus taken out moved it (scroll anchoring)
+  if (body) body.scrollTop = top;
+  fieldInputs(list.parentElement.previousElementSibling, list);
+  // given back, not pressed: what was pressed stays held where it was
+  modalRefocus = true;
+  same(list)[at]?.focus(NO_SCROLL);
+  modalRefocus = false;
+  holdModal();
 }
 
 // the period picker, in the page's head, for the Overview and Requests;
@@ -781,17 +814,22 @@ function renderCosts() {
 // sharedBalances (keyCards): the keys magpie found to read one account's
 // balance (sharedBalance, the first one's name) as one card, the first's,
 // with the keys it stands for (sharedKeys): mimi on Discord, a site's three
-// keys each showing the account's $8.39 and its curve. Keys that read
-// their own, or another account's, stay each its own.
+// keys each showing the account's $8.39 and its curve. The balance is as
+// the last of them read it. Keys that read their own, or another account's,
+// stay each its own.
 function sharedBalances(list) {
   if (!list.some((q) => q.sharedBalance)) return list;
   const same = (a, b) => a.provider === b.provider && (a.from || "") === (b.from || "") && a.sharedBalance === b.sharedBalance;
+  // one read now before one kept from earlier (asOf), then the later
+  const at = (q) => Date.parse(q.readAt || q.asOf) || 0;
+  const newer = (a, b) => !a.asOf === !b.asOf ? at(a) > at(b) : !a.asOf;
   const out = [];
   for (const q of list) {
     if (!q.sharedBalance) { out.push(q); continue; }
     const of = list.filter((x) => x.sharedBalance && same(x, q));
     if (of[0] !== q) continue;
-    out.push(of.length > 1 ? { ...q, sharedKeys: of.map((x) => x.user) } : q);
+    const { balance, balanceSplit, balanceTrend, asOf, readAt, readError, readDeferred, readWhenAsked } = of.reduce((a, b) => newer(b, a) ? b : a);
+    out.push(of.length > 1 ? { ...q, balance, balanceSplit, balanceTrend, asOf, readAt, readError, readDeferred, readWhenAsked, sharedKeys: of.map((x) => x.user) } : q);
   }
   return out;
 }
@@ -862,8 +900,11 @@ function sharedKeysNote(q) {
   return s;
 }
 // keysSum: the keys' balances added up, written as theirs are ("$12.50"),
-// when each is one amount in the same currency; "" otherwise
+// when each is one amount in the same currency; "" otherwise, and when two
+// may be one account's and nothing tells yet (maybeShared, #4413): no sum
+// rather than one that may count the same money twice
 function keysSum(subs) {
+  if (subs.some((q) => q.maybeShared)) return "";
   let total = 0, unit = null;
   for (const q of subs) {
     const m = !q.error && !q.balanceParts?.length && (q.balance || "").match(/^([^\d-]*)(-?\d[\d,]*(?:\.\d+)?)(\D*)$/);
@@ -880,9 +921,9 @@ function keysSum(subs) {
 // card adds them, else the key in use's.
 function rowBalance(p) {
   if (p.account || featuresOff.has("usage")) return "";
-  const cards = sharedBalances((quotas || []).filter((q) => q.provider === p.id && !q.from && q.balance && !q.error));
+  const read = (quotas || []).filter((q) => q.provider === p.id && !q.from && q.balance && !q.error), cards = sharedBalances(read);
   if (cards.length < 2) return cards[0]?.balance || "";
-  const on = p.keyList?.find((k) => k.active), own = on && cards.find((q) => q.key ? q.key === on.id : q.user === keyShown(on));
+  const on = p.keyList?.find((k) => k.active), own = on && read.find((q) => q.key ? q.key === on.id : q.user === keyShown(on));
   return keysSum(cards) || own?.balance || "";
 }
 // markBalances puts it on the rows drawn, after the list or a read of
@@ -922,16 +963,16 @@ function quotaWho(q) {
     u.title = ks.text;
     out.push(u);
   } else if (q.alias) {
-    const a = el("span", "user quota-alias" + (q.named ? " own-name" : ""), q.alias);
+    const a = el("span", "user quota-alias" + (q.named ? " own-name" : q.alias !== q.seat ? " acct-raw" : ""), q.alias);
     a.title = q.user ? q.alias + " · " + q.user : q.alias;
     out.push(a);
     if (q.user) {
-      const u = el("span", "quota-of", q.user);
+      const u = el("span", "quota-of acct-raw", q.user);
       u.title = q.user;
       out.push(u);
     }
   } else if (q.user) {
-    const u = el("span", "user", q.user);
+    const u = el("span", "user" + (q.user !== q.name ? " acct-raw" : ""), q.user);
     u.title = q.user;
     out.push(u);
   }
@@ -1103,7 +1144,7 @@ function usageSorted(groups, id) {
   const cost = (g) => typeof g.cost === "number" && !(g.unpriced && !g.cost) ? g.cost : -1;
   const key = { tokens: (g) => usageTokens(g), cost, calls: (g) => g.calls || 0 }[by];
   return [...groups].sort((a, b) => {
-    if (by === "name") return !a.name - !b.name || name(a).localeCompare(name(b), intlLang(), { numeric: true, sensitivity: "base" });
+    if (by === "name") return !a.name - !b.name || byWords(name(a), name(b), { numeric: true, sensitivity: "base" });
     return key(b) - key(a) || usageTokens(b) - usageTokens(a) || (b.calls || 0) - (a.calls || 0);
   });
 }
@@ -1387,6 +1428,7 @@ function renderUsage() {
   // scope toggle visible when narrowed to "Through magpie" so the reader can
   // switch back to All even with 0 gateway calls
   $("#usageScopeBar").hidden = empty && usageVia === "all";
+  placeUsageYear();
   $("#usageScope").hidden = empty;
   $("#chart").hidden = empty;
   for (const id of ["usageAgents", "usageModels"]) $("#" + id).hidden = empty;
@@ -1496,7 +1538,7 @@ function renderUsage() {
     // account Hide accounts hides
     // so is the name the user gave an account (Name is AccountShownOf)
     const own = id === "usageKeys" || id === "usageAccounts" && !!g.account && !!accountNameOf(provById(g.provider), g.account);
-    who.append(el("div", "name" + (g.name ? own ? " own-name" : "" : " faint"), g.name || t("account not recorded")));
+    who.append(el("div", "name" + (g.name ? own ? " own-name" : id === "usageAccounts" && g.account ? " acct-raw" : "" : " faint"), g.name || t("account not recorded")));
     const sub = [];
     if (g.sub) sub.push(g.provider === "session-unknown" && g.sub === "Local session" ? t("Local session") : g.sub);
     sub.push(t(g.calls === 1 ? "{n} call" : "{n} calls", { n: g.calls }));
@@ -1674,13 +1716,74 @@ function renderUsage() {
   if (quotas && (u.accounts?.some((g) => g.own?.calls) || $("#subscriptionUsage .quota-own"))) renderQuotas();
 }
 
+// The entry does not depend on the selected period. Nothing in the
+// player, including the year-long read, is loaded on an Overview poll.
+function usageReviewYear(d = new Date()) {
+  return d.getFullYear() - (d.getMonth() === 0 ? 1 : 0);
+}
+
+let usageStoryRun, usageReviewAsked = false;
+function closeUsageStory() {
+  usageStoryRun?.abort();
+  usageStoryRun = null;
+  $("#usageStory")?.classList.remove("busy");
+}
+
+async function playUsageYear(year) {
+  if (usageStoryRun) return;
+  const run = usageStoryRun = new AbortController();
+  const b = $("#usageStory");
+  b.classList.add("busy");
+  try {
+    const story = await import(new URL("plugins/usage/annual/open.js", document.baseURI).href);
+    if (run.signal.aborted) return;
+    b.classList.remove("busy");
+    await story.open(year, run.signal, (shown, summary) => {
+      if (shown === usageReviewYear()) b.querySelector("small").textContent = summary;
+    });
+  } catch (err) {
+    if (!run.signal.aborted) statusErr(err);
+  } finally {
+    if (usageStoryRun === run) closeUsageStory();
+  }
+}
+
+// Keep the link outside the scope bar when the current period is empty.
+function placeUsageYear() {
+  const strip = $("#usageYear"), bar = $("#usageScopeBar");
+  if (strip.classList.contains("small") && !bar.hidden) {
+    if (strip.parentNode !== bar) bar.insertBefore(strip, $("#usageVia"));
+  } else if (strip.parentNode === bar) $("#usagePane").prepend(strip);
+}
+
+function renderUsageYear() {
+  const strip = $("#usageYear"), play = $("#usageStory"), fold = $("#usageYearFold");
+  const year = usageReviewYear();
+  strip.hidden = false;
+  strip.classList.toggle("small", kept("usageYearFold", 0) === year);
+  placeUsageYear();
+  if (strip.dataset.year !== String(year)) play.querySelector("small").textContent = "";
+  strip.dataset.year = year;
+  const title = t("{year} in review", { year });
+  play.querySelector("b").textContent = title;
+  play.ariaLabel = title + " · " + t("Play recap");
+  play.onclick = () => playUsageYear();
+  fold.title = fold.ariaLabel = t("Collapse the recap");
+  fold.onclick = () => {
+    keep("usageYearFold", year);
+    strip.classList.add("small");
+    placeUsageYear();
+    play.focus({ preventScroll: true });
+  };
+}
+
 // recapButton shows the Overview's way to its year in review (0x0717_ on
 // X), the sheet recap.js draws, imported the first time it is pressed
 let recapAsked = null;
 function recapButton() {
   const b = $("#usageRecap");
-  const d = new Date();
-  b.textContent = t("{year} in review", { year: d.getMonth() === 0 ? d.getFullYear() - 1 : d.getFullYear() });
+  const title = t("{year} in review", { year: usageReviewYear() });
+  b.title = b.ariaLabel = title + " · " + t("View yearly totals");
   b.hidden = false;
   b.onclick = (e) => {
     e.stopPropagation();
@@ -2282,6 +2385,7 @@ let quotaPressed = -Infinity;
 const quotaPressing = () => !!agentMenu && performance.now() - quotaPressed < 1000;
 for (const k of ["mousedown", "click"]) addEventListener(k, (e) => { if (quotaPressing() && !e.target.closest?.(".row-menu")) { e.stopImmediatePropagation(); e.preventDefault(); } }, true);
 function quotaCardMenus(card, subs) {
+  foldCards.push([card, subs]);
   let press = null;
   card.oncontextmenu = (e) => {
     if (e.target.closest("input, textarea")) return;
@@ -2379,6 +2483,8 @@ function hiddenQuotas() {
 // renderQuotaHid: the line under the cards saying how many are hidden,
 // opening them, each with Unhide, and Show all
 function renderQuotaHid() {
+  foldCards = [];
+  if (quotaView === "table") drawFoldAll();
   renderQuotaOff();
   const hb = $("#quotaHid");
   const cards = hiddenQuotas(), rowList = hiddenRowList();
@@ -2642,6 +2748,7 @@ async function bindQuotaCard(from, to) {
 
 let ledger = null; // the page shown: { rows, offset, total, agents, …totals }
 let ledgerWant = ""; // the ledParams it was read with
+let ledLabel = ""; // the label its session is under
 let ledOffset = 0, ledPurpose = "", ledAgent = "", ledProvider = "", ledAccount = "", ledCallerKey = "", ledFailed = false, ledRetried = false, ledQuery = "", ledModel = "", ledRoute = 0, ledComputer = "", ledDay = "", ledVia = "";
 
 const LED_PAGE = 100;
@@ -2680,11 +2787,11 @@ const ledOwn = (k) => ledLent.delete(k);
 
 let ledRouteInfo = null, ledBeforeRoute = null;
 window.openUsageRoute = (route) => {
-  if (!ledBeforeRoute) ledBeforeRoute = { period, ledOffset, ledPurpose, ledAgent, ledProvider, ledAccount, ledCallerKey, ledFailed, ledRetried, ledQuery, ledModel, ledComputer, ledDay, ledVia, lent: [...ledLent] };
+  if (!ledBeforeRoute) ledBeforeRoute = { period, ledOffset, ledLabel, ledPurpose, ledAgent, ledProvider, ledAccount, ledCallerKey, ledFailed, ledRetried, ledQuery, ledModel, ledComputer, ledDay, ledVia, lent: [...ledLent] };
   ledRoute = route.id;
   ledRouteInfo = route;
   ledReq = null;
-  ledOffset = 0; ledPurpose = ""; ledAgent = ""; ledProvider = ""; ledAccount = ""; ledCallerKey = ""; ledFailed = false; ledRetried = false; ledQuery = ""; ledModel = ""; ledComputer = ""; ledVia = "";
+  ledOffset = 0; ledLabel = ""; ledPurpose = ""; ledAgent = ""; ledProvider = ""; ledAccount = ""; ledCallerKey = ""; ledFailed = false; ledRetried = false; ledQuery = ""; ledModel = ""; ledComputer = ""; ledVia = "";
   ledDay = "";
   ledLent.clear();
   $("#ledQ").value = "";
@@ -2720,7 +2827,7 @@ window.openUsageMCP = (p) => {
 function ledRouteOff() {
   ledRoute = 0; ledRouteInfo = null;
   if (ledBeforeRoute) {
-    ({ period, ledOffset, ledPurpose = "", ledAgent, ledProvider, ledAccount = "", ledCallerKey, ledFailed, ledRetried = false, ledQuery, ledModel, ledComputer = "", ledDay = "", ledVia = "" } = ledBeforeRoute);
+    ({ period, ledOffset, ledLabel = "", ledPurpose = "", ledAgent, ledProvider, ledAccount = "", ledCallerKey, ledFailed, ledRetried = false, ledQuery, ledModel, ledComputer = "", ledDay = "", ledVia = "" } = ledBeforeRoute);
     ledLent.clear();
     for (const k of ledBeforeRoute.lent || []) ledLent.add(k);
   }
@@ -2754,6 +2861,7 @@ function ledParams(extra) {
   if (ledDay) q.set("day", ledDay);
   if (ledAgent) q.set("agent", ledAgent);
   if (ledPurpose) q.set("purpose", ledPurpose);
+  if (ledLabel) q.set("label", ledLabel);
   if (ledProvider) q.set("provider", ledProvider);
   if (ledAccount) q.set("account", ledAccount);
   if (ledComputer) q.set("computer", ledComputer);
@@ -2775,12 +2883,13 @@ function ledParams(extra) {
 // took the browser's few connections to magpie, so the page never came.
 // flight: { want, ctl, p }
 const ledFlights = { page: null, heat: null };
-function ledRead(kind, path, want) {
+function ledRead(kind, path, want, light) {
   const was = ledFlights[kind];
   if (was?.want === want) return was.p;
   was?.ctl.abort();
   const ctl = new AbortController();
-  const f = { want, ctl, p: api(path + want, undefined, undefined, ctl.signal) };
+  const f = { want, ctl, p: api(path + want + (light ? "&chart=0" : ""), undefined, undefined, ctl.signal) };
+  if (light) f.p = f.p.then(light);
   ledFlights[kind] = f;
   const done = () => { if (ledFlights[kind] === f) ledFlights[kind] = null; };
   f.p.then(done, done);
@@ -2802,7 +2911,15 @@ async function loadLedger(quiet) {
   else if (!quiet) ledPending(true);
   loadLedHeat().catch(() => {});
   const want = ledParams({ offset: ledOffset, limit: LED_PAGE });
-  const read = ledRead("page", "usage/requests?", want);
+  // another page of the same calls: the chart and the rankings stay, and
+  // aren't sent again (#11900, zhdovelie: 90% of each page's reply)
+  const was = ledger, rest = (w) => w.replace(/offset=\d+/, "");
+  const light = was && want !== ledgerWant && rest(want) === rest(ledgerWant);
+  const read = ledRead("page", "usage/requests?", want, light && ((l) => {
+    l.series ??= was.series;
+    l.by ??= was.by;
+    return l;
+  }));
   // a pick, or the page opened, read past a moment turns the refresh, as
   // the timer's read does (a timer's own read is turned by refreshUsage)
   if (quiet !== true) usageReading(read, $("#usageReload"));
@@ -3215,6 +3332,8 @@ function ledDetail(r) {
   add("Upstream stop reason", r.stop);
   // the provider an aggregator (OpenRouter …) said answered behind it
   add("Upstream provider", r.upstream);
+  add("Title", r.title);
+  add("Labels", (r.labels || []).join(" · "));
   add("Session ID", r.session);
   // a call that isn't a turn of the conversation says what it was for, as
   // the agent named it: a subagent's, a title, an approval check… — a
@@ -3281,7 +3400,7 @@ function ledDetail(r) {
   // brings none of what was said
   const cx = el("div", "led-cx");
   if (r.computer) {
-    cx.append(el("p", "cx-none", t("What was said stays on {computer}: sync shares the usage alone.", { computer: r.computerName || r.computer })));
+    cx.append(el("p", "cx-none", t("What was said stays on {computer}.", { computer: r.computerName || r.computer })));
   } else {
     cx.append(el("p", "cx-none", t("Loading…")));
     ledLoadContent(r).then((c) => {
@@ -3783,7 +3902,7 @@ function renderLedgerDash(l) {
   // is not a failure, and is counted beside them as answered on a retry
   // (小一 on Discord). Each count is a button for its requests in the list.
   const jump = (text, to, title) => {
-    const b = el("button", "led-jump" + (to === "failed" ? " bad" : "") + (ledStatusOf() === to ? " on" : ""), text);
+    const b = el("button", "led-jump" + (to === "failed" ? " led-failed" : "") + (ledStatusOf() === to ? " on" : ""), text);
     b.type = "button";
     b.title = title;
     b.setAttribute("aria-pressed", ledStatusOf() === to ? "true" : "false");
@@ -4263,6 +4382,28 @@ function panelHeatLoad() {
     fit();
   }).catch(() => {}).finally(() => { if (panelHeatFlight === want) panelHeatFlight = null; });
 }
+
+// The short invitation belongs to the year, not to the panel's period,
+// computer or provider. Dismissing it leaves Overview's entry alone.
+function panelYearCard() {
+  const d = new Date(), year = usageReviewYear(d);
+  if (d.getMonth() !== 0 && !(d.getMonth() === 11 && d.getDate() >= 21)) return;
+  if (kept("panelYearDismissed", 0) === year) return;
+  const card = el("div", "pu-year");
+  const open = el("button", "pu-review"), dismiss = el("button", "pu-dismiss", "×");
+  open.dataset.feature = "usage";
+  open.type = dismiss.type = "button";
+  open.append(el("b", "", t("{year} in review", { year })), el("span", "", t("Open recap") + " ›"));
+  open.onclick = () => api("window/main?view=usage&tab=usage&recap=1", {}).catch(statusErr);
+  dismiss.title = dismiss.ariaLabel = t("Dismiss this year's reminder");
+  dismiss.onclick = () => {
+    keep("panelYearDismissed", year);
+    card.remove();
+  };
+  card.append(open, dismiss);
+  return card;
+}
+
 // The card, drawn from what was read for the picks shown (nothing yet, or
 // another pick's: hidden), and a read asked for when that is old.
 function panelHeatCard() {
@@ -4702,8 +4843,70 @@ function ledProviderMore(p) {
   };
 }
 
+// ledComputers are the Computer filter's choices, a Remote magpie whose
+// key may not see its usage there among them (#6211): picking it says where
+// that is turned on (ledUntold)
+function ledComputers(l) {
+  const off = (l.remotes || []).filter((r) => r.state === "off").map((r) => ({ v: "remote:" + r.provider, name: r.name, note: "" }));
+  const opts = computerOpts(l.computers, l.remotes);
+  return off.length && !opts.length ? [{ v: "this", name: t("This computer"), note: "" }, ...off] : opts.concat(off);
+}
+const ledUntold = (r) => t("{name} doesn't show its usage here yet. Turn it on there: {where}", { name: r.name, where: [t("Gateway"), t("Gateway keys"), r.key, t("Advanced"), t("This computer's usage")].filter(Boolean).join(" › ") });
+// A Remote magpie's older days come in behind the page: it is read again
+// as they do, while it is looked at.
+let ledMore = 0;
+function ledReadMore(l) {
+  clearTimeout(ledMore);
+  if (l.remotes?.some((r) => r.reading)) ledMore = setTimeout(() => {
+    if (!document.hidden && view === "usage" && usageTab === "requests" && ledger === l) loadLedger(true).then(() => { if (ledger === l) ledReadMore(l); }, () => {});
+  }, 1500);
+}
+
+// ledPages draws the ledger's pager, a page at a time, the newest first:
+// the page either side and, between them, the requests shown, which opens
+// a list of every page to go straight to one (cxzlw on Discord, 100 pages
+// down). Its buttons outlive a redraw: the list may be open on one while
+// the ledger reads itself again.
+function ledPages(l) {
+  const pager = $("#ledPager");
+  pager.hidden = l.total <= LED_PAGE;
+  const open = pager.querySelector(".led-at.open");
+  if (pager.hidden) {
+    if (open) closeProtoMenu();
+    return pager.replaceChildren();
+  }
+  const go = (offset) => { ledOffset = offset; loadLedger().catch((e) => status(e.message, "err")); };
+  if (!pager.firstChild) {
+    const at = el("button", "text led-at");
+    at.setAttribute("aria-haspopup", "menu");
+    at.setAttribute("aria-expanded", "false");
+    at.append(el("span"), svg(CHEV, 11, 1.8));
+    pager.append(el("button", "text"), at, el("button", "text"));
+    for (const b of pager.children) b.type = "button";
+  }
+  const [prev, at, next] = pager.children;
+  prev.textContent = t("Newer");
+  next.textContent = t("Older");
+  prev.disabled = l.offset <= 0;
+  next.disabled = l.offset + l.rows.length >= l.total;
+  prev.onclick = () => go(Math.max(0, l.offset - LED_PAGE));
+  next.onclick = () => go(l.offset + LED_PAGE);
+  at.firstChild.textContent = t("{a}–{b} of {n}", { a: ledNum(l.offset + 1), b: ledNum(l.offset + l.rows.length), n: ledNum(l.total) });
+  at.title = t("Go to page");
+  at.onclick = (e) => {
+    e.stopPropagation();
+    if (at.classList.contains("open")) return closeProtoMenu();
+    const pages = Array.from({ length: Math.ceil(l.total / LED_PAGE) }, (_, i) => ({ v: String(i), name: t("Page {n}", { n: i + 1 }), literalName: true, note: "" }));
+    openProtoMenu(at, pages, String(Math.floor(l.offset / LED_PAGE)), (v) => go(+v * LED_PAGE), "Go to page", "sess-menu led-pages", "left", false, pages.length > 8 ? "Page number…" : "");
+    // the page shown, in the middle of a long list
+    const box = document.querySelector(".led-pages"), on = box?.querySelector(".pm-item.on");
+    if (on) box.scrollTop = on.offsetTop - (box.clientHeight - on.offsetHeight) / 2;
+  };
+}
+
 function renderLedger() {
   const l = ledger;
+  ledReadMore(l);
   readsLater();
   const callers = l.callerKeys || [];
   const providers = l.providers || [];
@@ -4719,10 +4922,11 @@ function renderLedger() {
   // there are such calls, so one key's are told from the rest (#2521)
   const noKey = callers.length > 0 && (ledCallerKey === "none" || (l.by?.callerKey || []).some((s) => s.id === "none"));
   const missingCaller = ledCallerKey && ledCallerKey !== "none" && !callers.some((k) => k.id === ledCallerKey);
-  const computers = computerOpts(l.computers);
+  const computers = ledComputers(l);
   const missingComputer = ledComputer && !computers.some((c) => c.v === ledComputer);
   if (missingAgent || missingProvider || missingAccount || missingCaller || missingComputer) {
-    if (missingComputer) ledComputer = "";
+    // one picked before its usage was here stays picked once it is
+    if (missingComputer) ledComputer = l.remotes?.find((r) => "remote:" + r.provider === ledComputer && computers.some((c) => c.v === r.computer))?.computer || "";
     if (missingAccount) ledAccount = "";
     if (missingAgent) ledAgent = keptAgents.join("\n");
     if (missingProvider) ledProvider = keptProviders.join("\n");
@@ -4738,8 +4942,10 @@ function renderLedger() {
   renderPeriod();
   renderArchive();
 
-  const unknown = !l.total && l.unread; // none read, not none made (#11204)
-  if (unknown) costUnread(l.unread);
+  const untold = l.remotes?.find((r) => "remote:" + r.provider === ledComputer);
+  const unknown = untold || !l.total && l.unread; // none read, not none made (#11204)
+  if (untold) costHead("—", "", ledUntold(untold));
+  else if (unknown) costUnread(l.unread);
   else costHead(fmtCost(l, l.provider), l.unpriced ? unpricedCalls(l.unpriced) : "", unpricedCallsWhy(l.unpriced));
 
   // the filters: choices seen in the period, and failures alone
@@ -4756,6 +4962,7 @@ function renderLedger() {
   sessPick($("#ledKey"), "All gateway keys", ledCallerKey, callers.map((k) => ({
     v: k.id, name: k.name, note: "",
   })).concat(noKey ? [{ v: "none", name: t("No gateway key"), note: "" }] : []), "Gateway keys", (v) => { ledCallerKey = v; ledOwn("callerKey"); ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); });
+  labelPick($("#ledLabel"), l.labels, ledLabel, (v) => { ledLabel = v; ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); });
   const seg = $("#ledStatus");
   seg.replaceChildren();
   // every request, those the agent got an error for, and those answered
@@ -4798,6 +5005,10 @@ function renderLedger() {
     $("#ledSum").append(" · ", jump);
   }
   $("#ledSum").title = unknown || sum.join() == exact.join() ? "" : exact.join(" · ");
+  // what is here of a Remote magpie not reached now is as it last was
+  for (const r of l.remotes || []) {
+    if (r.at && (!ledComputer || ledComputer === "others" || ledComputer === r.computer)) $("#ledSum").append(" · " + t("{label}: {value}", { label: r.name, value: asOf(r.at) }));
+  }
   // the two sources and their total, in the same block of cells as the totals
   // above them: what magpie carried, what it only read about in the agents'
   // own session files, and the two together. Each is a filter: picking one
@@ -4873,9 +5084,9 @@ function renderLedger() {
   const pager = $("#ledPager");
   if (!l.total) {
     wrap.classList.add("none");
-    const filtered = ledPurpose || ledDay || ledRoute || ledAgent || ledProvider || ledAccount || ledComputer || ledCallerKey || ledModel || ledVia || ledFailed || ledRetried || ledQuery.trim();
+    const filtered = ledLabel || ledPurpose || ledDay || ledRoute || ledAgent || ledProvider || ledAccount || ledComputer || ledCallerKey || ledModel || ledVia || ledFailed || ledRetried || ledQuery.trim();
     const none = noCallsIn(period);
-    wrap.replaceChildren(el("div", "led-none", l.unread ? logUnread(l.unread) : filtered ? t("No requests match these filters.") : t(none, { n: periodHours(period) })));
+    wrap.replaceChildren(el("div", "led-none", untold ? ledUntold(untold) : l.unread ? logUnread(l.unread) : filtered ? t("No requests match these filters.") : t(none, { n: periodHours(period) })));
     if (!filtered && !l.unread) readsNote(wrap.firstChild);
     ledFit();
     ledHScroll();
@@ -5118,18 +5329,7 @@ function renderLedger() {
   ledGrow.disconnect();
   ledGrow.observe(table);
 
-  // a page at a time: the newest first
-  pager.hidden = l.total <= LED_PAGE;
-  pager.replaceChildren();
-  if (!pager.hidden) {
-    const prev = el("button", "text", t("Newer"));
-    const next = el("button", "text", t("Older"));
-    prev.disabled = l.offset <= 0;
-    next.disabled = l.offset + l.rows.length >= l.total;
-    prev.onclick = () => { ledOffset = Math.max(0, l.offset - LED_PAGE); loadLedger().catch((e) => status(e.message, "err")); };
-    next.onclick = () => { ledOffset = l.offset + LED_PAGE; loadLedger().catch((e) => status(e.message, "err")); };
-    pager.append(prev, el("span", "", t("{a}–{b} of {n}", { a: ledNum(l.offset + 1), b: ledNum(l.offset + l.rows.length), n: ledNum(l.total) })), next);
-  }
+  ledPages(l);
   $("#ledNote").textContent = (l.unread ? logUnread(l.unread) + " " : "") + t("Each request's tokens as its provider reported them; the cost estimated using effective model prices, including custom prices. Export CSV saves every page.");
 }
 
@@ -5391,6 +5591,7 @@ try {
 let sessStats = null; // { from, to, days: [{ date, usage, active }], agents } for sessRange
 let sessModel = ""; // "" for every model
 let sessFolder = ""; // "" for every folder; a folder's place (sessPlace)
+let sessLabel = ""; // "" for every session; a label of the user's own, which the server sums by
 // the repository (host/owner/name) each folder seen is in: a session counts
 // under it, whichever clone or worktree of it it ran in (cheez_ai on X). The
 // range's stats say it of the folders in them (st.repos).
@@ -5517,6 +5718,13 @@ function renderUsageTab() {
   $("#sessRange").hidden = !on;
   $("#ctxRange").hidden = usageTab !== "context";
   $("#usagePane").hidden = usageTab !== "usage";
+  if (usageTab === "usage") {
+    renderUsageYear();
+    if (usageReviewAsked) {
+      usageReviewAsked = false;
+      playUsageYear();
+    }
+  }
   $("#ledgerPane").hidden = usageTab !== "requests";
   $("#sessionsPane").hidden = !on;
   ledReqShown();
@@ -5524,9 +5732,6 @@ function renderUsageTab() {
 }
 
 const sessDays = () => SESS_RANGES.find(([id]) => id === sessRange)[2];
-// two answers are the same: with the tags api read them under (readTags in
-// app.js), only when they are one object
-const sameRead = (a, b) => a === b || !(readTags.has(a) && readTags.has(b)) && JSON.stringify(a) === JSON.stringify(b);
 // loadSessions reads the Sessions afresh. A first read under way for the
 // same range and filters is joined, not asked again: the page's open and
 // the window's first refresh each began one, five long reads and two
@@ -5545,19 +5750,19 @@ function loadSessions() {
 async function readSessions() {
   const first = !sessions || !sessStats;
   if (first) renderSessionsLoading();
-  const range = sessRange, q = sessOverQ();
+  const range = sessRange, label = sessLabel, q = sessOverQ();
   const stop = first ? sessWatchIndex() : () => {};
   // the list is every range's; the stats and overview are this range's,
   // and a range picked meanwhile stops them (rangeSignal)
   const signal = rangeSignal("sessions", range);
   let s, st, o;
   try {
-    [s, st, o] = await Promise.all([readOnce("sessions"), readOnce("sessions/stats?days=" + sessDays(), signal), sessOverview(q, signal)]);
+    [s, st, o] = await Promise.all([readOnce("sessions?effort=0"), readOnce("sessions/stats?days=" + sessDays() + (label && "&label=" + encodeURIComponent(label)), signal), sessOverview(q, signal)]);
   } catch (e) {
-    if (range !== sessRange || ledAborted(e)) return;
+    if (range !== sessRange || label !== sessLabel || ledAborted(e)) return;
     throw e;
   } finally { stop(); }
-  if (range !== sessRange) return; // another range was picked meanwhile; its load draws
+  if (range !== sessRange || label !== sessLabel) return; // another range or label was picked meanwhile; its load draws
   const fresh = q === sessOverQ(); // no filter changed meanwhile
   // an answer the same as the last is the object read then (api's sameReads)
   if (sessions && sessStats && sameRead(s, sessions) && sameRead(st, sessStats) &&
@@ -5588,10 +5793,10 @@ function readOnce(path, signal) {
 // sessOverview reads a query's overview, once while a read of it is under
 // way: the page's reload, a filter's and a range's each asked for their
 // own (#2278)
-const sessOverview = (q, signal) => readOnce("sessions/overview?" + q, signal);
+const sessOverview = (q, signal) => readOnce("sessions/overview?" + q + "&effort=0", signal);
 
 // the overview's query: the range and the filters
-const sessOverQ = () => new URLSearchParams({ days: sessDays(), agent: sessAgent === "all" ? "" : sessAgent, model: sessModel, [sessIsRepo(sessFolder) ? "repo" : "cwd"]: sessFolder }).toString();
+const sessOverQ = () => new URLSearchParams({ days: sessDays(), agent: sessAgent === "all" ? "" : sessAgent, model: sessModel, [sessIsRepo(sessFolder) ? "repo" : "cwd"]: sessFolder, ...(sessLabel && { label: sessLabel }) }).toString();
 // loadSessOverview reads the overview again when a filter changes, and draws
 // the page once it is in; one read at a time for a query
 function loadSessOverview() {
@@ -5615,6 +5820,8 @@ function renderSessionsLoading() {
   $("#usageCost").replaceChildren(el("span", "skeleton sk-cost"));
   renderSessRange();
   $("#sessAgent").hidden = $("#sessModel").hidden = $("#sessFolder").hidden = true;
+  // a label's totals are a pass of their own: it can be let go of meanwhile
+  $("#sessLabel").hidden = !sessions?.labels?.length;
   $("#sessChart").hidden = true;
   $("#sessGrid").hidden = true;
   $("#sessListHead").hidden = true;
@@ -5686,9 +5893,7 @@ function sessWatchIndex() {
 // them. Still with reduced motion.
 const SESS_TIPS = [
   "Read once, kept: after this the page opens from the index in a blink",
-  "Only what changed is read again, from where it was left",
   "Every session is read on this computer; nothing leaves it",
-  "The biggest files go first, so none is left running on alone",
 ];
 function sessIndexHero() {
   const hero = el("div", "sess-indexing");
@@ -5907,6 +6112,14 @@ function fmtDur(sec) {
   return t("{h}h {m}m", { h: Math.floor(m / 60), m: m % 60 });
 }
 
+// labelPick: the filter by a label the user put on sessions, there once one
+// has any
+function labelPick(b, labels, value, choose) {
+  labels ||= [];
+  sessPick(b, "All labels", value, labels.map((l) => ({ v: l.name, name: l.name, note: t(l.n === 1 ? "{n} session" : "{n} sessions", { n: l.n }) })), "Labels", choose);
+  b.hidden = !labels.length && !value;
+}
+
 function renderSessions() {
   const view = $("#view-usage");
   view.classList.remove("loading");
@@ -5946,6 +6159,11 @@ function renderSessions() {
   sessPick($("#sessModel"), "All models", sessModel, models, "Model", (v) => { sessModel = v; renderSessions(); });
   sessPick($("#sessFolder"), "All folders", sessFolder, folders, "Folder", (v) => { sessFolder = v; renderSessions(); });
   if (sessFolder) $("#sessFolder").title = places.tip(sessFolder);
+  labelPick($("#sessLabel"), sessions?.labels, sessLabel, (v) => {
+    sessLabel = v;
+    sessStats = null;
+    loadSessions().catch((e) => status(e.message, "err"));
+  });
 
   // the list: the sessions at work in the range, under every filter. Which
   // ones were at work is the range's own answer (st.keys, the sessions
@@ -5956,10 +6174,10 @@ function renderSessions() {
   const inRange = st.keys ? new Set(st.keys) : null;
   const from = !inRange && sessDays() && st.from ? sessDate(st.from) : null;
   const q = sessQuery.trim().toLowerCase();
-  const list = sessConversations(all.filter((s) => byAgent(s) && byFolder(s) &&
+  const list = sessConversations(all.filter((s) => byAgent(s) && byFolder(s) && (!sessLabel || s.labels?.includes(sessLabel)) &&
     (!sessModel || s.models.some((m) => m.model === sessModel)) &&
     (inRange ? inRange.has(s.agent + ":" + s.id) : !from || new Date(s.last) >= from) &&
-    (!q || [s.title, s.cwd, s.id, s.name, ...s.models.map((m) => m.model)].some((x) => (x || "").toLowerCase().includes(q)))));
+    (!q || [s.title, s.cwd, s.id, s.name, ...s.models.map((m) => m.model), ...(s.labels || [])].some((x) => (x || "").toLowerCase().includes(q)))));
 
   // the range's totals, of every session under the filters
   const used = rows.filter((r) => byAgent(r) && byModel(r) && byFolder(r));
@@ -5998,9 +6216,9 @@ function renderSessions() {
   if (!used.length && !list.length) {
     stats.classList.remove("six");
     stats.classList.add("empty");
-    const filtered = sessAgent !== "all" || sessModel || sessFolder || q;
+    const filtered = sessAgent !== "all" || sessModel || sessFolder || sessLabel || q;
     stats.append(el("div", "none", !all.length && !rows.length ? t("No sessions yet. Claude Code's, Codex's, Hermes, OpenCode's and Pi's sessions on this computer show up here, with what each cost and the command that resumes it.") : filtered ? t("No session matches.") : t("Nothing in this range.")));
-    if (from && all.some((s) => byAgent(s) && byFolder(s) &&
+    if (from && all.some((s) => byAgent(s) && byFolder(s) && (!sessLabel || s.labels?.includes(sessLabel)) &&
       (!sessModel || s.models.some((m) => m.model === sessModel)) &&
       (!q || [s.title, s.cwd, s.id, s.name, ...s.models.map((m) => m.model)].some((x) => (x || "").toLowerCase().includes(q))))) {
       stats.firstChild.textContent = t("No sessions in this range");
@@ -6087,7 +6305,7 @@ function renderSessions() {
     box.hidden = !list.length && !q;
     // a page of the list, not all of it: the same filters keep the pages
     // opened, a changed one starts at the first (see sessListKey)
-    const key = [sessAgent, sessModel, sessFolder, sessRange, q].join("\0");
+    const key = [sessAgent, sessModel, sessFolder, sessLabel, sessRange, q].join("\0");
     if (key !== sessListKey) { sessListKey = key; sessShown = SESS_PAGE; }
     const page = list.slice(0, sessShown);
     sessDrawn = page.length;
@@ -6513,7 +6731,7 @@ function renderSessTop() {
       const had = sessFull.get(s.key);
       if (!open && (!had || had.error)) {
         sessFull.set(s.key, "…");
-        api("sessions/one?key=" + encodeURIComponent(s.key)).then((full) => sessFull.set(s.key, full), (e) => sessFull.set(s.key, { error: e.message }))
+        api("sessions/one?key=" + encodeURIComponent(s.key) + "&effort=0").then((full) => sessFull.set(s.key, full), (e) => sessFull.set(s.key, { error: e.message }))
           .then(() => { if (sessTopOpen === s.key && view === "usage" && usageTab === "sessions") renderSessTop(); });
       }
       renderSessTop();
@@ -6740,13 +6958,15 @@ function lineUpBars(groups) {
   // every list's columns unset, then all read, then all set: a layout or
   // two for all of them, not one for each row
   for (const b of groups.flat()) {
-    b.classList.remove("us-stack");
+    b.classList.remove("us-stack", "us-under");
     for (const v of ["--us-num", "--us-cost", "--us-act"]) b.style.removeProperty(v);
   }
   const phone = document.body.classList.contains("web") && matchMedia(USAGE_PHONE).matches;
   const set = groups.map((boxes) => {
     const w = { num: 0, cost: 0, act: 0 }, rows = [];
+    let act = Infinity; // the first list's own, with another under it
     for (const b of boxes) {
+      if (b === boxes[1]) act = w.act;
       b.usW = b.offsetWidth;
       if (!b.usW) continue;
       const own = [...b.querySelectorAll(".row.us-bars")];
@@ -6758,12 +6978,23 @@ function lineUpBars(groups) {
         }
       }
     }
-    return { boxes, w, rows };
+    return { boxes, w, rows, act };
   }).filter((g) => g.rows.length);
   for (const { boxes, w } of set) for (const b of boxes) for (const k in w) b.style.setProperty("--us-" + k, Math.ceil(w[k]) + "px");
   // a row wider than its list has no room for its bar's 5em
-  for (const { boxes, rows } of set) {
-    if (phone || rows.some((r) => r.scrollWidth > r.clientWidth + 0.5)) for (const b of boxes) b.classList.add("us-stack");
+  const over = ({ rows }) => rows.some((r) => r.scrollWidth > r.clientWidth + 0.5);
+  for (const g of set) {
+    // the hidden rows opened under the Agents list bring a wide Unhide: where
+    // only that has no room it goes under their names, so opening them
+    // doesn't make each row above it taller (#2276)
+    if (!phone && g.act < g.w.act && over(g)) for (const b of g.boxes) {
+      b.style.setProperty("--us-act", Math.ceil(g.act) + "px");
+      b.classList.add("us-under");
+    }
+    if (phone || over(g)) for (const b of g.boxes) {
+      b.classList.remove("us-under");
+      b.classList.add("us-stack");
+    }
   }
 }
 
@@ -6792,10 +7023,12 @@ const SESS_BARS = 6;
 function sessBars(box, title, items, cur, choose, { name = (v) => v, tip = name, menu, of }) {
   box.replaceChildren();
   box.append(sessCardHead(title, of));
-  const body = el("div", "sess-bars");
   let shown = items.slice(0, SESS_BARS);
   const picked = cur && items.find((x) => x.v === cur);
   if (picked && !shown.includes(picked)) shown = [...shown.slice(0, SESS_BARS - 1), picked];
+  // no column for costs when none of these has one
+  const costs = shown.some((x) => x.cost && fmtCost(x));
+  const body = el("div", "sess-bars" + (costs ? "" : " no-cost"));
   const peak = Math.max(1, ...items.map((x) => x.n));
   for (const x of shown) {
     const r = el(x.away ? "div" : "button", "sess-bar" + (x.v === cur ? " on" : "") + (x.away ? " away" : ""));
@@ -6807,7 +7040,8 @@ function sessBars(box, title, items, cur, choose, { name = (v) => v, tip = name,
     fill.style.width = Math.max(1.5, 100 * x.n / peak).toFixed(1) + "%";
     track.append(fill);
     const fc = x.cost ? fmtCost(x) : "";
-    r.append(el("span", "n", name(x.v)), track, el("span", "v", fmtN(x.n)), el("span", "c", fc || ""));
+    r.append(el("span", "n", name(x.v)), track, el("span", "v", fmtN(x.n)));
+    if (costs) r.append(el("span", "c", fc || ""));
     if (!x.away) r.onclick = () => choose(x.v === cur ? "" : x.v);
     // a model's bar: its price, on a right-click
     if (menu) r.oncontextmenu = (e) => { e.preventDefault(); menu(r, x.v); };
@@ -6862,6 +7096,7 @@ function sessionItem(s) {
   const sub = el("div", "sub", [s.cwd ? baseName(s.cwd) : "", sessModelsText(s), ago(s.last)].filter(Boolean).join(" · "));
   sub.title = [s.cwd, ...(s.via || []).map(viaText)].filter(Boolean).join("\n");
   if (s.wsl) sub.prepend(wslBadge(s), " ");
+  for (const l of [...(s.labels || [])].reverse()) sub.prepend(el("span", "sm-label", l), " ");
   who.append(sub);
   r.append(who, ...sessSpent(s));
   const go = el("span", "sess-go");
@@ -7077,6 +7312,7 @@ if (mode === "window" && params.get("view") === "usage") {
   // An explicit destination takes precedence over the remembered tab.
   const tab = params.get("tab");
   if (tab === "requests" || tab === "usage") usageTab = tab;
+  usageReviewAsked = tab === "usage" && params.get("recap") === "1";
   // a total in the menu bar opens the Overview at its period
   const per = params.get("period");
   if (keptPeriod(per)) period = per;
@@ -7092,7 +7328,7 @@ if (mode === "window" && params.get("view") === "usage") {
   // a way in, not the reader's pick: they go once the Requests are left
   for (const [k, x] of [["provider", ledProvider], ["agent", ledAgent], ["purpose", ledPurpose], ["computer", ledComputer], ["via", ledVia]]) if (x) ledLent.add(k);
   const u = new URL(location.href);
-  for (const k of ["tab", "provider", "agent", "computer", "card", "purpose", "via", "period"]) u.searchParams.delete(k);
+  for (const k of ["tab", "provider", "agent", "computer", "card", "purpose", "via", "period", "recap"]) u.searchParams.delete(k);
   history.replaceState(null, "", u);
 }
 
@@ -7158,7 +7394,9 @@ function cardsShownFor(p) {
 // packUsageNow once this file has run)
 // packUsage lays the Usage cards in 260px columns, each card to the column
 // that ends highest (#860), as tall as what it holds (jen_celeus on X).
-const USAGE_MIN = 260, USAGE_GAP = 7;
+// USAGE_NARROW: the narrowest a card is read at, in the columns Settings
+// asks for.
+const USAGE_MIN = 260, USAGE_NARROW = 125, USAGE_GAP = 7;
 let usagePacked = null, usagePackFrame = 0;
 // usageTall: each card's height as last drawn in full, by its key, kept
 // for the next start (magpie.usageCardTall). A card still
@@ -7207,7 +7445,7 @@ function packUsage() {
   const cards = [...list.children], width = list.clientWidth;
   if (!width || !cards.length) {
     // out of sight: the grid as it is without packing, packed once it shows
-    list.classList.remove("packed");
+    list.classList.remove("packed", "slim");
     list.style.gridTemplateColumns = "";
     for (const c of cards) { c.style.gridArea = ""; c.style.minHeight = ""; }
     usagePacked = null;
@@ -7215,7 +7453,12 @@ function packUsage() {
   }
   // sorted: a drag keeps the columns it was shown in
   const keys = cards.map((c) => c.dataset.key || "").sort().join();
-  const most = Math.max(1, Math.min(cards.length, Math.floor((width + USAGE_GAP) / (USAGE_MIN + USAGE_GAP))));
+  // as many columns as Settings asks for (cardColumns), narrow ones too, or
+  // as many as fit whole; one fewer where a tall card leaves the others'
+  // empty, but two that fit stay two (VIDDsys39 on X)
+  const min = cardColumns ? USAGE_NARROW : USAGE_MIN;
+  const most = Math.max(1, Math.min(cards.length, cardColumns || cards.length, Math.floor((width + USAGE_GAP) / (min + USAGE_GAP))));
+  const least = cardColumns || most < 3 ? most : most - 1;
   const place = (n, hs) => {
     const { at, ends } = usagePlace(n, hs);
     const tall = Math.max(...ends) - USAGE_GAP;
@@ -7224,57 +7467,69 @@ function packUsage() {
     return { n, at, tall, empty };
   };
   let held = [];
-  const heights = () => {
+  const heights = (n) => {
     for (const c of cards) c.style.minHeight = "";
     fitQuota([...list.querySelectorAll(".quota-windows")]);
     const hs = cards.map((c) => c.getBoundingClientRect().height);
     held = usageWaits(cards, hs);
-    return foldedHeights(cards, hs);
+    return foldedHeights(cards, hs, n);
   };
-  const columns = (n) => { list.style.gridTemplateColumns = `repeat(${n}, minmax(0, 1fr))`; };
+  const columns = (n) => {
+    list.style.gridTemplateColumns = `repeat(${n}, minmax(0, 1fr))`;
+    list.classList.toggle("slim", !!cardColumns && n > 1 && (width + USAGE_GAP) / n - USAGE_GAP < USAGE_MIN);
+  };
   let best;
-  if (usagePacked && usagePacked.most === most && usagePacked.keys === keys && list.classList.contains("packed")) {
-    // the same cards, as many columns fitting: the columns as they are
-    best = place(usagePacked.n, heights());
+  if (usagePacked && usagePacked.most === most && usagePacked.least === least && usagePacked.keys === keys && list.classList.contains("packed")) {
+    // the same cards, as many columns fitting: the columns as they are, a
+    // fixed number's narrower or wider with the window
+    if (cardColumns) columns(usagePacked.n);
+    best = place(usagePacked.n, heights(usagePacked.n));
   } else {
     list.classList.remove("packed");
     for (const c of cards) c.style.gridArea = "";
     // while cards are still to come, the columns they were last seen
     // whole in ("#" + how many fit): the heights kept are that width's
     const waits = cards.some((c) => usageWaiting(c.dataset.key)), kept = usageTall["#" + most];
-    for (let n = most; n >= Math.max(1, most - 1); n--) {
-      if (waits && kept && n !== kept && kept >= most - 1 && kept <= most) continue;
+    for (let n = most; n >= least; n--) {
+      if (waits && kept && n !== kept && kept >= least && kept <= most) continue;
       columns(n);
-      const p = place(n, heights());
+      const p = place(n, heights(n));
       if (!best) best = p;
       else if (p.tall <= best.tall * 1.3 && p.empty < best.empty * 0.6) best = p;
     }
     // measured again: a count beside its name or under it is the width's
     columns(best.n);
-    best = place(best.n, heights());
+    best = place(best.n, heights(best.n));
   }
-  usagePacked = { most, keys, n: best.n };
-  if (!held.some(Boolean) && !cards.some((c) => usageWaiting(c.dataset.key)) && usageTall["#" + most] !== best.n) { usageTall["#" + most] = best.n; usageTallKeep(); }
+  usagePacked = { most, least, keys, n: best.n };
+  if (!cardColumns && !held.some(Boolean) && !cards.some((c) => usageWaiting(c.dataset.key)) && usageTall["#" + most] !== best.n) { usageTall["#" + most] = best.n; usageTallKeep(); }
   list.classList.add("packed");
-  const allFolded = cards.every((c) => c.dataset.folded);
+  const shut = usageShut(cards);
   best.at.forEach(([c, top, h], i) => {
     const area = `${top + 1} / ${c + 1} / span ${Math.max(1, h)} / span 1`;
     if (cards[i].style.gridArea !== area) cards[i].style.gridArea = area;
-    const min = cards[i].dataset.folded == 1 || allFolded && cards[i].dataset.folded || held[i] ? h + "px" : "";
+    const min = cards[i].dataset.folded == 1 || shut || held[i] ? h + "px" : "";
     if (cards[i].style.minHeight !== min) cards[i].style.minHeight = min;
   });
   // the cards drawn anew or moved to another column: the one being read
   // stays where it was on the screen
   followPin($("#view-usage"));
 }
-// foldedHeights: a folded card as tall as the tallest folded one of one
-// account, or whole rows of it when every card is folded so the grid
-// lines up; an open card (or multi-account card with All N accounts open
-// or in a mixed grid, #10797) stays as tall as itself (jen_celeus on X)
-function foldedHeights(cards, hs) {
+// foldedHeights: in columns a folded card as tall as the tallest folded one
+// of one account, or whole rows of it when none is open (usageShut) so the
+// grid lines up; one column has nothing to line up. An open card (or
+// multi-account card with All N accounts open or in a mixed grid, #10797)
+// stays as tall as itself (jen_celeus on X)
+function foldedHeights(cards, hs, n) {
+  if (n === 1) return hs;
   const row = Math.max(0, ...hs.filter((h, i) => cards[i].dataset.folded == 1)) + USAGE_GAP;
-  const all = cards.every((c) => c.dataset.folded);
-  return hs.map((h, i) => row > USAGE_GAP && (cards[i].dataset.folded == 1 || all && cards[i].dataset.folded) ? Math.ceil((h + USAGE_GAP) / row - .01) * row - USAGE_GAP : h);
+  const shut = usageShut(cards);
+  return hs.map((h, i) => shut || cards[i].dataset.folded == 1 ? Math.ceil((h + USAGE_GAP) / row - .01) * row - USAGE_GAP : h);
+}
+// usageShut: whether some card is folded to a row and none is open; one with
+// nothing to fold (a plan alone, an error, keys) isn't open
+function usageShut(cards) {
+  return cards.some((c) => c.dataset.folded == 1) && cards.every((c) => c.dataset.folded || !c.querySelector('.quota-acct-fold[aria-expanded="true"]'));
 }
 // usagePlace packs heights hs into n columns: [column, top, height] each
 function usagePlace(n, hs) {
@@ -7356,14 +7611,56 @@ function creditDays(daily, named) {
 // the observer's call WebKit reports a ResizeObserver loop). What is in a
 // card is watched too, so one that only shrinks is packed again (#2059).
 const usagePack = new ResizeObserver(() => { if (!usagePackFrame) usagePackFrame = requestAnimationFrame(packUsage); });
+// A late module can grow a card between frames. ResizeObserver runs
+// after layout, too late for the first frame with the new lines. Pack
+// when that module finishes drawing the last account, once per draw.
+const packedDraws = new WeakSet();
 function packUsageNow(list) {
+  drawFoldAll();
   packUsage();
+  for (const name of ["creditsHeldSay", "keyLimitLine", "ownLine"]) {
+    const draw = modWait[name];
+    if (!draw || packedDraws.has(draw)) continue;
+    packedDraws.add(draw);
+    draw.then(packUsage);
+  }
   usagePack.disconnect();
   usagePack.observe(list);
   for (const card of list.children) {
     usagePack.observe(card);
     for (const part of card.children) usagePack.observe(part);
   }
+}
+
+// The allowances' one button that folds every card, or opens every one when
+// all are folded (lyj1115 on X), as Routing's sessions have. foldCards: the
+// cards as drawn, each with its accounts (quotaCardMenus). It turns the same
+// folds the cards have: All N accounts' (quotaall.js), or each account's own.
+// Opened, a card's accounts are as they come: the last to answer in full.
+let foldCards = [];
+const foldStrip = ([card]) => card.querySelector(":scope > .quota-all");
+function drawFoldAll() {
+  const b = $("#usageFoldAll");
+  if (!b) return;
+  // one account with no figures has nothing to fold
+  const cards = foldCards.filter(([card, subs]) => subs.length > 1 || card.querySelector(":scope > .subscription-head > .quota-acct-fold"));
+  b.hidden = cards.length < 2;
+  if (b.hidden) return;
+  const strips = cards.filter(foldStrip).map(([, subs]) => subs[0].provider);
+  const rest = cards.filter((c) => !foldStrip(c)).map(([, subs]) => subs);
+  const open = strips.some((p) => !quotaAllFolded(p)) || rest.some((subs) => subs.some((q) => usageAcctOpen(q, subs)));
+  const name = t(open ? "Collapse all" : "Expand all");
+  b.title = name;
+  b.setAttribute("aria-label", name);
+  if (b.dataset.on !== String(open)) {
+    b.dataset.on = open;
+    b.replaceChildren(svg(open ? "m5 3 3 3 3-3M5 13l3-3 3 3" : "m5 6 3-3 3 3M5 10l3 3 3-3", 13, 1.6));
+  }
+  b.onclick = () => {
+    if (rest.length) setUsageAccts(rest.flat(), open ? false : () => undefined);
+    if (strips.length) setQuotaAllFolded(strips, open);
+    backToReader($("#view-usage"));
+  };
 }
 
 // The allowances' trend pick in the page's head, and what a curve under a

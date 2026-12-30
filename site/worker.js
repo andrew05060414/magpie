@@ -197,14 +197,13 @@ export default {
       // Settings' Stable and Daily channels; any other channel, or none,
       // is every version as it comes out
       const ch = url.searchParams.get("channel");
-      if (CHANNELS[ch]) {
-        const got = await CHANNELS[ch](ctx, env, Date.now());
-        if (!got) return json({ error: `the ${ch} version isn't known yet` }, 503, NO_STORE);
-        return json({ ...(await fromR2(ctx, env, got.rel)), notes: inLang(got.rel.notes, lang) }, 200, cacheFor(got));
-      }
-      const got = await latest(ctx, env);
-      if (!got) return json({ error: "no release yet" }, 503, NO_STORE);
-      return json({ ...(await fromR2(ctx, env, got.rel)), notes: inLang(got.rel.notes, lang) }, 200, cacheFor(got));
+      const found = CHANNELS[ch] ? await CHANNELS[ch](ctx, env, Date.now()) : await latest(ctx, env);
+      if (!found) return json({ error: CHANNELS[ch] ? `the ${ch} version isn't known yet` : "no release yet" }, 503, NO_STORE);
+      const got = await forMac(ctx, env, found, url.searchParams.get("older"), req.headers.get("User-Agent"));
+      if (!got) return json({ error: "the version for an older macOS couldn't be read" }, 503, NO_STORE);
+      // who asks decides which release it is, so nothing between keeps one
+      // for the other
+      return json({ ...(await fromR2(ctx, env, got.rel)), notes: inLang(got.rel.notes, lang) }, 200, { ...cacheFor(got), Vary: "User-Agent" });
     }
     if (url.pathname === "/api/partners") {
       const now = Date.now();
@@ -509,11 +508,18 @@ export async function relay(req, url) {
 // errors, and a session recording with every input masked and every
 // [data-no-record] element left out (the contributors table's ~47,000
 // elements and the replay's canvas, which would otherwise be copied whole
-// at load and again at every change, at a cost a visitor feels); the recording
+// at load and again at every change, at a cost a visitor feels), and which of
+// the home page's sponsor cards came on screen (index.html); the recording
 // and the rest of the project's settings come from its remote config, so
 // flags aren't turned off. Nothing is loaded under Do Not Track or Global
 // Privacy Control. Its project is the daily count's.
-const WEB_ANALYTICS = `<script>if(!(navigator.doNotTrack=="1"||window.doNotTrack=="1"||navigator.globalPrivacyControl)){!function(t,e){var o,n,p,r;e.__SV||(window.posthog&&window.posthog.__loaded)||(window.posthog=e,e._i=[],e.init=function(i,s,a){function g(t,e){var o=e.split(".");2==o.length&&(t=t[o[0]],e=o[1]),t[e]=function(){t.push([e].concat(Array.prototype.slice.call(arguments,0)))}}(p=t.createElement("script")).type="text/javascript",p.crossOrigin="anonymous",p.async=!0,p.src=s.api_host.replace(".i.posthog.com","-assets.i.posthog.com")+"/static/array.js",(r=t.getElementsByTagName("script")[0]).parentNode.insertBefore(p,r);var u=e;for(void 0!==a?u=e[a]=[]:a="posthog",u.people=u.people||[],u.toString=function(t){var e="posthog";return"posthog"!==a&&(e+="."+a),t||(e+=" (stub)"),e},u.people.toString=function(){return u.toString(1)+" (stub)"},o="capture register unregister opt_out_capturing opt_in_capturing has_opted_out_capturing set_config".split(" "),n=0;n<o.length;n++)g(u,o[n]);e._i.push([i,s,a])},e.__SV=1)}(document,window.posthog||[]);posthog.init("${POSTHOG_KEY}",{api_host:location.origin+"/r",ui_host:"https://us.posthog.com",persistence:"localStorage",person_profiles:"identified_only",capture_pageview:true,capture_pageleave:true,autocapture:true,enable_heatmaps:true,capture_dead_clicks:true,capture_exceptions:true,capture_performance:{web_vitals:true,network_timing:true},session_recording:{maskAllInputs:true,blockSelector:"[data-no-record]"},disable_surveys:true,respect_dnt:true})}</script>`;
+// PostHog reports a page's address with what follows its #, the addresses of
+// the links clicked and what the page shows, so a page whose address or text
+// can hold a key says data-no-analytics on its body and gets none of it:
+// /import, whose # carries a provider's key, and the docs page that builds
+// those links. Elsewhere the # is left out of every address
+// (disable_capture_url_hashes), those a browser kept from before included.
+const WEB_ANALYTICS = `<script>if(!(navigator.doNotTrack=="1"||window.doNotTrack=="1"||navigator.globalPrivacyControl)){!function(t,e){var o,n,p,r;e.__SV||(window.posthog&&window.posthog.__loaded)||(window.posthog=e,e._i=[],e.init=function(i,s,a){function g(t,e){var o=e.split(".");2==o.length&&(t=t[o[0]],e=o[1]),t[e]=function(){t.push([e].concat(Array.prototype.slice.call(arguments,0)))}}(p=t.createElement("script")).type="text/javascript",p.crossOrigin="anonymous",p.async=!0,p.src=s.api_host.replace(".i.posthog.com","-assets.i.posthog.com")+"/static/array.js",(r=t.getElementsByTagName("script")[0]).parentNode.insertBefore(p,r);var u=e;for(void 0!==a?u=e[a]=[]:a="posthog",u.people=u.people||[],u.toString=function(t){var e="posthog";return"posthog"!==a&&(e+="."+a),t||(e+=" (stub)"),e},u.people.toString=function(){return u.toString(1)+" (stub)"},o="capture register unregister opt_out_capturing opt_in_capturing has_opted_out_capturing set_config".split(" "),n=0;n<o.length;n++)g(u,o[n]);e._i.push([i,s,a])},e.__SV=1)}(document,window.posthog||[]);posthog.init("${POSTHOG_KEY}",{api_host:location.origin+"/r",ui_host:"https://us.posthog.com",persistence:"localStorage",person_profiles:"identified_only",capture_pageview:true,capture_pageleave:true,autocapture:true,enable_heatmaps:true,capture_dead_clicks:true,capture_exceptions:true,capture_performance:{web_vitals:true,network_timing:true},session_recording:{maskAllInputs:true,blockSelector:"[data-no-record]"},disable_surveys:true,disable_capture_url_hashes:true,respect_dnt:true})}</script>`;
 const BEACON = WEB_ANALYTICS;
 
 // The contributors page: its #wall gets the lean head table credits-cli.mjs
@@ -543,7 +549,7 @@ export async function withWall(res, env, url) {
 
 function beacon(res) {
   if (!(res.headers.get("Content-Type") || "").startsWith("text/html")) return res;
-  return new HTMLRewriter().on("body", { element: (el) => el.append(BEACON, { html: true }) }).transform(res);
+  return new HTMLRewriter().on("body", { element: (el) => { if (!el.hasAttribute("data-no-analytics")) el.append(BEACON, { html: true }); } }).transform(res);
 }
 
 // How long answers are kept. A whole answer (from GitHub's API) for TTL; a
@@ -627,9 +633,9 @@ async function fromR2(ctx, env, rel) {
   return onR2(rel, have, REPO, SITE);
 }
 
-// keepFiles is the five-minute cron's run: the newest release's files and
-// the Stable one's into R2, each from github.com's address or, when that
-// fails, by way of GitHub's API (located).
+// keepFiles is the five-minute cron's run: the newest release's files, the
+// Stable one's, and the last ones' for an older macOS into R2, each from
+// github.com's address or, when that fails, by way of GitHub's API (located).
 async function keepFiles(ctx, env) {
   if (!env.RELEASES) return;
   const rels = [];
@@ -639,6 +645,12 @@ async function keepFiles(ctx, env) {
   if (st) rels.push(st.rel);
   const dy = await daily(ctx, env, Date.now()).catch((e) => console.log("r2: daily", String(e)));
   if (dy && !rels.some((r) => r.version === dy.rel.version)) rels.push(dy.rel);
+  for (let i = 0; i < rels.length && i < 9; i++) {
+    const need = macOSNeed(rels[i]);
+    if (!need || rels.some((r) => r.version === need.last)) continue;
+    const old = await released(ctx, env, need.last).catch((e) => console.log("r2: older macOS", String(e)));
+    if (old) rels.push(old.rel);
+  }
   const open = async (name, a, tag) => {
     let res = null;
     try {
@@ -659,6 +671,58 @@ async function keepFiles(ctx, env) {
   };
   const done = await mirror(env, rels, open, Date.now, attest);
   if (done.copied.length || done.failed.length) console.log("r2", JSON.stringify(done));
+}
+
+// macOSNeed is the least macOS rel's magpie.app runs on and the last version
+// for an older one, {least, last}, or null when rel doesn't say: a comment
+// line of SHA256SUMS, which internal/update/macos.go reads too.
+export function macOSNeed(rel) {
+  const m = /^# magpie\.app needs macOS (\d+(?:\.\d+)*) or newer; the last for an older macOS is (\d+\.\d+\.\d+)\r?$/m.exec((rel && rel.signed && rel.signed.sums) || "");
+  return m && { least: m[1], last: m[2] };
+}
+
+const MOST_OLDER = 5; // as mostOlder in internal/update/macos.go
+
+// forMac is the release an ask for found's gets, as {rel, degraded}, or null
+// when an older one asked for can't be read:
+//
+//   - a magpie on a Mac whose macOS found's app doesn't run on asks again
+//     with older=1, and gets the last release for the macOS before; older=2
+//     the one before that, and so on;
+//   - a magpie from before that was heeded would install found's app on any
+//     macOS, and be left with none that starts. It asks as Go's client does
+//     (the ones since say "magpie"), and doesn't say its system. It gets the
+//     last release for every macOS, which heeds it, and asks for the newest
+//     from there: one update more on its way. When that one can't be read,
+//     found's, as before.
+//
+// Everyone else gets found.
+async function forMac(ctx, env, found, older, agent) {
+  const asked = /^[1-9]$/.test(older || "") ? Math.min(+older, MOST_OLDER) : 0;
+  const unheeding = !asked && /^Go-http-client\//.test(agent || "");
+  let got = found;
+  for (let n = asked || (unheeding ? MOST_OLDER : 0); n > 0; n--) {
+    const need = macOSNeed(got.rel);
+    if (!need) break;
+    got = await released(ctx, env, need.last);
+    if (!got) return unheeding ? found : null;
+  }
+  return got;
+}
+
+// released is version's release, condensed as latest's is and kept: from
+// GitHub's API, or, when it says no, from its SHA256SUMS alone.
+async function released(ctx, env, version) {
+  const name = "release/" + version;
+  const hit = await cached(name);
+  if (hit && hit.rel && hit.rel.version === version) return hit;
+  let rel = await fromAPI(env, "releases/tags/v" + version);
+  const degraded = !rel || detoured(rel);
+  if (!rel) rel = await fromSums("v" + version);
+  if (!rel) return null;
+  const got = { rel, degraded };
+  remember(ctx, name, got, degraded ? BRIEF : TTL);
+  return got;
 }
 
 // api asks GitHub's API, with the GITHUB_TOKEN secret where one is set.
@@ -1520,7 +1584,8 @@ async function checksums(tag, env, viaAPI, viaAPISig) {
   const sums = {};
   for (const line of text.split("\n")) {
     const [hash, name] = line.trim().split(/\s+\*?/);
-    if (hash && name) sums[name] = hash;
+    // a line that isn't a hash and a file is a comment (macOSNeed)
+    if (name && !hash.startsWith("#")) sums[name] = hash;
   }
   const out = { sums, direct };
   const sig = await signature(tag, env, direct, viaAPISig);

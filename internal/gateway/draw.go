@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"math"
 	"mime"
 	"mime/multipart"
@@ -45,7 +46,7 @@ const DrawAgent = "magpie-image/1"
 // X: a slow image endpoint needs more than the 5 minutes it was fixed at),
 // read as each request comes, in drawUnits.
 func drawTimeout() time.Duration {
-	return settings.Shared().ImageWait() / time.Minute * drawUnit
+	return settings.Ref().ImageWait() / time.Minute * drawUnit
 }
 
 // drawUnit is a minute of drawTimeout: a test makes it shorter, rather than
@@ -86,7 +87,7 @@ const maxDrawings = 4
 // ImageGen while it resolves, else AutoDrawer's. None when it is off or no
 // provider draws.
 func drawer() (string, bool) {
-	switch v := settings.Shared().ImageGen; v {
+	switch v := settings.Ref().ImageGen; v {
 	case "off":
 		return "", false
 	case "":
@@ -199,9 +200,23 @@ func drawsModel(p provider.Provider, model string) bool {
 	return slices.ContainsFunc(Drawers(p), func(m catalog.Model) bool { return m.ID == id })
 }
 
+// drawingRank is bareMediaRank of p's image model.
+func drawingRank(p provider.Provider, model string) int {
+	_, listed, _ := strings.Cut(ListedDrawer(p.ID+"/"+model), "/")
+	return bareMediaRank(p, model, p.DrawerHidden(listed))
+}
+
 // resolveDrawing is the provider that draws with id, an image model or a
 // routing group with one, and its own name of it. barred are the providers
 // the agent asking may not use (barredFor).
+//
+// A bare name resolves to a matching routing group with a drawing member
+// first, as chat routing prefers a group of that name. Otherwise enabled
+// providers that list the drawer openly come before unlisted, unticked
+// (HiddenDrawers), disabled, and barred ones so a provider kept unlisted or
+// unticked for images does not hijack a bare name served openly elsewhere,
+// while a hidden or disabled model still resolves when no open provider
+// serves it.
 func resolveDrawing(id string, barred ...string) (provider.Provider, string, bool) {
 	if provider.IsGroupRef(id) {
 		// its first member that draws: a group of image models only
@@ -227,19 +242,50 @@ func resolveDrawing(id string, barred ...string) (provider.Provider, string, boo
 		}
 		return provider.Resolve(id)
 	}
-	// those kept from the agent asking come last: another with the same
-	// model draws it for them, and with none the refusal says why
+	if gid, ok := provider.GroupFor(id); ok {
+		if g, ms, ok := drawingMembers(gid); ok && !g.Auto {
+			var fallback *provider.Member
+			for i := range ms {
+				m := &ms[i]
+				if !drawsModel(m.Provider, m.Model) {
+					continue
+				}
+				if !slices.Contains(barred, m.Provider.ID) {
+					return m.Provider, m.Model, true
+				}
+				if fallback == nil {
+					fallback = m
+				}
+			}
+			if fallback != nil {
+				return fallback.Provider, fallback.Model, true
+			}
+		}
+	}
 	all := provider.All()
-	slices.SortStableFunc(all, func(a, b provider.Provider) int {
-		return boolInt(slices.Contains(barred, a.ID)) - boolInt(slices.Contains(barred, b.ID))
-	})
+	var best provider.Provider
+	bestModel := ""
+	bestRank := bareMediaRankNone
+	consider := func(p provider.Provider, model string) bool {
+		rank := drawingRank(p, model)
+		if slices.Contains(barred, p.ID) {
+			rank = bareMediaRankBarred
+		}
+		if rank < bestRank {
+			best, bestModel, bestRank = p, model, rank
+		}
+		return bestRank == bareMediaRankOpen
+	}
 	for _, p := range all {
 		if !p.On() || p.DecideOnly() {
 			continue
 		}
 		for _, m := range Drawers(p) {
 			if m.ID == id {
-				return p, m.ID, true
+				if consider(p, m.ID) {
+					return best, bestModel, true
+				}
+				break
 			}
 		}
 	}
@@ -247,8 +293,13 @@ func resolveDrawing(id string, barred ...string) (provider.Provider, string, boo
 	// (grok-imagine-image-2.0, #1857): its vendor draws it, or says why not
 	for _, p := range all {
 		if p.On() && !p.DecideOnly() && drawsFamily(p, id) {
-			return p, drawnAs(p, id), true
+			if consider(p, drawnAs(p, id)) {
+				return best, bestModel, true
+			}
 		}
+	}
+	if bestRank < bareMediaRankNone {
+		return best, bestModel, true
 	}
 	return provider.Resolve(id)
 }
@@ -509,6 +560,10 @@ func drawersOf(p provider.Provider) []catalog.Model {
 			out = append(out, catalog.Model{ID: id, Provider: p.ID})
 		}
 	}
+	if p.IsCloudflareAI() {
+		// no model whose request magpie doesn't know, which a catalog may name
+		out = slices.DeleteFunc(out, func(m catalog.Model) bool { takes, _ := p.DrawsOnCloudflare(m.ID); return takes == "" })
+	}
 	// those the user said draw, whatever their list or name says, and
 	// none they said makes videos or speech (#1399)
 	for _, id := range p.KindModels(provider.KindImage) {
@@ -723,6 +778,25 @@ type picture struct {
 	URL  string // an image the vendor keeps, when it gave no bytes
 }
 
+// pictureTyped is the picture data is, by the media type someone else says it
+// has (typeSaid).
+func pictureTyped(said string, data []byte) picture {
+	return picture{Mime: typeSaid(said, data), Data: data}
+}
+
+// typeSaid is the media type a caller or a vendor says data has, as one type
+// in lower case and nothing after it; where it says none, or something that
+// is no type, what the bytes are. The words go into a form's part, which
+// writes them as they are, line breaks too, and into a Content-Type on the
+// gateway's own address, where a browser reads "image/SVG+xml" as SVG and
+// "image/png, text/html" as a page.
+func typeSaid(said string, data []byte) string {
+	if mt, _, _ := mime.ParseMediaType(said); mt != "" && mt != "application/octet-stream" {
+		return mt
+	}
+	return http.DetectContentType(data)
+}
+
 func (p picture) dataURL() string {
 	if p.URL != "" {
 		return p.URL
@@ -824,9 +898,23 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 	return s.imagesWithDefaultFormat(edit, "")
 }
 
-// Codex decodes b64_json even when it omits response_format. Apply its
-// default after parsing so large edits need no extra copy of the body.
+// imagesAsked is images for /v1/images as a caller asks it over HTTP,
+// Codex's image tool among them (codexImageFormat). magpie's own image
+// tool asks images itself, and reads a URL.
+func (s *Server) imagesAsked(edit bool) http.HandlerFunc {
+	return s.imagesIn(edit, codexImageFormat)
+}
+
+// imagesWithDefaultFormat is images on a route that only Codex asks.
 func (s *Server) imagesWithDefaultFormat(edit bool, format string) http.HandlerFunc {
+	return s.imagesIn(edit, func(*http.Request, string) string { return format })
+}
+
+// imagesIn draws, with the response_format a request that names none is
+// answered in. Codex decodes b64_json even when it omits response_format:
+// its default is applied after parsing, so large edits need no extra copy
+// of the body.
+func (s *Server) imagesIn(edit bool, format func(r *http.Request, model string) string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		inputBody, admitted := s.requestBody(w, r, provider.Chat)
 		if !admitted {
@@ -845,7 +933,7 @@ func (s *Server) imagesWithDefaultFormat(edit bool, format string) http.HandlerF
 			return
 		}
 		if d.Want == "" {
-			d.Want = format
+			d.Want = format(r, d.Model)
 		}
 		if edit && len(d.Images) == 0 {
 			writeError(w, provider.Chat, 400, "an edit needs the image to edit")
@@ -853,7 +941,7 @@ func (s *Server) imagesWithDefaultFormat(edit bool, format string) http.HandlerF
 		}
 		who := callerOf(r)
 		call := Call{Time: start, From: provider.Chat, Agent: who.agent, Via: who.via, Model: d.Model, headers: headerLogOf(r.Context())}
-		usage.Saw(agentOf(r))
+		sawAgent(agentOf(r))
 		// every fail is before any provider is asked: magpie's own refusal
 		fail := func(code int, msg string) {
 			call.Status, call.Error, call.Millis = code, msg, time.Since(start).Milliseconds()
@@ -876,12 +964,12 @@ func (s *Server) imagesWithDefaultFormat(edit bool, format string) http.HandlerF
 		}
 		p, model, ok := s.drawingModel(r, d.Model)
 		if !ok {
-			if agentOf(r) == "codex" && !strings.Contains(d.Model, "/") {
+			if (agentOf(r) == "codex" || r.Header.Get(codexImageTurn) != "") && !strings.Contains(d.Model, "/") {
 				fail(400, "no model to draw with: Codex's provider has no matching image model and magpie's Settings → Models → Images → Image generation has none enabled")
 				return
 			}
 			if off, isOff := provider.SwitchedOff(d.Model); isOff && nameTold(r, d.Model) {
-				fail(404, switchedOff(off, d.Model))
+				fail(404, switchedOff(r, off, d.Model))
 				return
 			}
 			fail(404, fmt.Sprintf("magpie knows no model %q to draw with", d.Model))
@@ -918,6 +1006,11 @@ func (s *Server) imagesWithDefaultFormat(edit bool, format string) http.HandlerF
 				fail(st, msg)
 				return
 			}
+			var reserved []provider.RuleOnly
+			if ms, reserved = provider.RuleOnlyOut(g, ms, provider.NoRules); len(ms) == 0 && len(reserved) > 0 {
+				fail(400, ruleOnlyError(d.Model, reserved)) // rules are for chats
+				return
+			}
 			var keeps map[string]bool
 			if keyHeld {
 				keeps = groupKeeps(keyWho, g, ms)
@@ -938,6 +1031,7 @@ func (s *Server) imagesWithDefaultFormat(edit bool, format string) http.HandlerF
 		if !unmaskedMembers(tries) {
 			var unmask func()
 			w, d.Prompt, unmask, hits, err = redactedPromptHits(r.Context(), w, d.Prompt)
+			keepURLs(w)
 			defer unmask()
 			// the fields passed on as they came are masked as the prompt is,
 			// as a video's are
@@ -1033,9 +1127,10 @@ func (s *Server) imagesWithDefaultFormat(edit bool, format string) http.HandlerF
 		// that can't be fetched is answered by its URL all the same, never
 		// dropped: it is drawn, and paid for.
 		data := make([]map[string]any, 0, len(out.Images))
+		var fetched AnswerImages
 		for _, im := range out.Images {
 			if im.URL != "" && inline(d.Want) {
-				if b, mt, err := FetchImage(p.Via(provider.WithModel(r.Context(), p.ID, model)), vendorClient(p), im.URL); err == nil {
+				if b, mt, err := fetched.Fetch(p.Via(provider.WithModel(r.Context(), p.ID, model)), vendorClient(p), im.URL); err == nil {
 					im = picture{Mime: mt, Data: b}
 				} else if s.debug {
 					log.Printf("images: %s's image at %s is answered by its URL: %v", p.ID, im.URL, err)
@@ -1067,13 +1162,17 @@ func (s *Server) imagesWithDefaultFormat(edit bool, format string) http.HandlerF
 // goes by (provider.GroupFor) that resolved to one of its members. Any
 // other names a model on its own.
 func drawingGroup(asked string, p provider.Provider, model string) (provider.Group, []provider.Member, bool) {
-	return groupToMake(asked, p, model, drawingMembers)
+	return groupToMake(asked, p, model, drawingMembers, drawingRank)
 }
 
 // groupToMake is drawingGroup with the group's members found by find:
 // a drawing's take its image models in (drawingMembers), a video's are
 // FindGroup's.
-func groupToMake(asked string, p provider.Provider, model string, find func(ref string) (provider.Group, []provider.Member, bool)) (provider.Group, []provider.Member, bool) {
+//
+// An auto group is of whoever lists the name, so for a bare name it keeps
+// the members as open (rank) as the one the name resolved to: they take the
+// call when that one fails, an unlisted or unticked one doesn't.
+func groupToMake(asked string, p provider.Provider, model string, find func(ref string) (provider.Group, []provider.Member, bool), rank func(p provider.Provider, model string) int) (provider.Group, []provider.Member, bool) {
 	ref := asked
 	if !provider.IsGroupRef(ref) {
 		gid, ok := provider.GroupFor(ref)
@@ -1085,6 +1184,10 @@ func groupToMake(asked string, p provider.Provider, model string, find func(ref 
 	g, ms, ok := find(ref)
 	if !ok || len(ms) == 0 {
 		return provider.Group{}, nil, false
+	}
+	if ref != asked && g.Auto {
+		own := rank(p, model)
+		ms = slices.DeleteFunc(slices.Clone(ms), func(m provider.Member) bool { return rank(m.Provider, m.Model) > own })
 	}
 	if ref != asked && !slices.ContainsFunc(ms, func(m provider.Member) bool { return m.Provider.ID == p.ID && m.Model == model }) {
 		return provider.Group{}, nil, false
@@ -1124,7 +1227,7 @@ func (s *Server) drawingTries(r *http.Request, g provider.Group, ms []provider.M
 	cs, pl := s.planMediaGroup(g.Live(), ms)
 	for _, c := range cs {
 		for _, m := range ms {
-			if m.Provider.ID == c.p.ID && m.Model == c.model && memberHeld(c, m, g) == "" && add(m) {
+			if m.Provider.ID == c.p.ID && m.Model == c.model && memberHeld(&c, m, g) == "" && add(m) {
 				break
 			}
 		}
@@ -1133,7 +1236,7 @@ func (s *Server) drawingTries(r *http.Request, g provider.Group, ms []provider.M
 		add(m)
 	}
 	keyWho, held := accountHolds(r)
-	cs = slices.DeleteFunc(cs, func(c candidate) bool {
+	cs = lessThose(cs, func(c *candidate) bool {
 		return held && !accountAllowed(keyWho, c) || !slices.ContainsFunc(out, func(m provider.Member) bool {
 			return m.Provider.ID == c.p.ID && m.Model == c.model && memberHeld(c, m, g) == ""
 		})
@@ -1280,8 +1383,12 @@ func readDrawing(r *http.Request) (drawing, error) {
 
 // imageSources are the images a JSON field gives: a URL, {"image_url": …},
 // or a list of either.
-func imageSources(raw json.RawMessage) []string {
-	if len(raw) == 0 || string(raw) == "null" {
+func imageSources(raw json.RawMessage) []string { return imageSourcesIn(raw, imagesDeep) }
+
+// imageSourcesIn is imageSources for a value in others of its kind, deep
+// more of which are looked into: each is read anew for what is in it.
+func imageSourcesIn(raw json.RawMessage, deep int) []string {
+	if deep < 0 || len(raw) == 0 || string(raw) == "null" {
 		return nil
 	}
 	var one string
@@ -1296,13 +1403,13 @@ func imageSources(raw json.RawMessage) []string {
 		if obj.URL != "" {
 			return []string{obj.URL}
 		}
-		return imageSources(obj.ImageURL)
+		return imageSourcesIn(obj.ImageURL, deep-1)
 	}
 	var list []json.RawMessage
 	if json.Unmarshal(raw, &list) == nil {
 		var out []string
 		for _, e := range list {
-			out = append(out, imageSources(e)...)
+			out = append(out, imageSourcesIn(e, deep-1)...)
 		}
 		return out
 	}
@@ -1322,7 +1429,7 @@ func pictureOf(src string) (picture, error) {
 		if err != nil {
 			return picture{}, fmt.Errorf("an image's data: URL isn't base64: %v", err)
 		}
-		return picture{Mime: strings.TrimSuffix(meta, ";base64"), Data: b}, nil
+		return pictureTyped(strings.TrimSuffix(meta, ";base64"), b), nil
 	}
 	if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
 		return picture{URL: src}, nil
@@ -1340,11 +1447,7 @@ func readPart(fh *multipart.FileHeader) (picture, error) {
 	if err != nil {
 		return picture{}, err
 	}
-	mt := fh.Header.Get("Content-Type")
-	if mt == "" || mt == "application/octet-stream" {
-		mt = http.DetectContentType(b)
-	}
-	return picture{Mime: mt, Data: b}, nil
+	return pictureTyped(fh.Header.Get("Content-Type"), b), nil
 }
 
 // drawVia is the API a model draws on at a provider.
@@ -1406,6 +1509,9 @@ func viaFor(p provider.Provider, model string) drawVia {
 		return viaImages
 	case drawsMiniMax(p, model):
 		// MiniMax's image_generation, which drawImages asks (rocbomb123 on X)
+		return viaImages
+	case p.IsCloudflareAI():
+		// Workers AI's /ai/run, which drawImages asks: it draws on nothing else
 		return viaImages
 	case isGoogle(p) && strings.Contains(strings.ToLower(model), "gemini"):
 		return viaGemini
@@ -1478,7 +1584,7 @@ func (s *Server) drawOnAccounts(ctx context.Context, r *http.Request, p provider
 		out, code, err := s.draw(ctx, p, model, d)
 		tried(code, err)
 		if err == nil {
-			servedMedia(c)
+			servedMedia(&c)
 		}
 		return p, out, code, time.Time{}, err
 	}
@@ -1490,20 +1596,34 @@ func (s *Server) drawOnAccounts(ctx context.Context, r *http.Request, p provider
 	var out drawn
 	var code int
 	var err error
+	var queued []candidate // told to wait in the model's queue (wbQueued)
+	asker := &backAsker{}
+	defer asker.let()
 	for i, c := range cs {
+		if someOf(queued, func(q *candidate) bool { return sameQueue(q, &c) }) {
+			continue // its queue is the one the drawing was just told of
+		}
+		if asker.take(&c) != nil && i+1 < len(cs) {
+			// another request is asking whether it is back (back_ask.go)
+			continue
+		}
 		p = c.p
 		tried := sideOf(ctx).try(c)
 		heardReply(ctx, p, nil)
 		out, code, err = s.draw(ctx, p, model, d)
 		tried(code, err)
 		if err == nil {
-			servedSideKey(c)
-			servedMedia(c)
+			servedSideKey(&c)
+			servedMedia(&c)
+			asker.answered()
 		} else if ctx.Err() == nil && !mediaRefused(code, err) {
 			// a moderation refusal is the content's, not the account's:
 			// nothing rests for it, whatever its words read as
-			restDrawer(c, code, err.Error())
-			s.restSuspendedSide(c, code, err.Error())
+			restDrawer(&c, code, err.Error())
+			s.restSuspendedSide(&c, code, err.Error())
+			if wbQueuedDraw(c.p, code, err) {
+				queued = append(queued, c)
+			}
 		}
 		// another account at the same vendor meets the same moderation
 		if err == nil || ctx.Err() != nil || i+1 == len(cs) || mediaRefused(code, err) || !accountRefusedDrawing(code) && !keyRefused(code, []byte(err.Error())) && !keyLacksModel(code, err) && !arkAccountOut(c.p, code, []byte(err.Error())) {
@@ -1532,7 +1652,7 @@ func (s *Server) drawingAccounts(ctx context.Context, r *http.Request, p provide
 	cs, pl := s.planMedia(q, model)
 	// an account whose list lacks the image model is put aside for text
 	// when another's list is unknown; for drawing it is asked last
-	_, _, left, barred := perKeyBarred(q, model, provider.Chat)
+	_, _, left, barred := perKeyBarred(&q, model, provider.Chat)
 	if listsCantName(q) {
 		// its accounts' own lists of models are picked from its chat
 		// models, which its image models are never among: a list keeps
@@ -1542,10 +1662,10 @@ func (s *Server) drawingAccounts(ctx context.Context, r *http.Request, p provide
 				left = append(left, c)
 			}
 		}
-		barred = slices.DeleteFunc(barred, func(c candidate) bool { return c.capped == nil })
+		barred = lessThose(barred, func(c *candidate) bool { return c.capped == nil })
 	}
 	for _, c := range left {
-		if !slices.ContainsFunc(cs, func(o candidate) bool { return o.p.AccountID() == c.p.AccountID() }) {
+		if !someOf(cs, func(o *candidate) bool { return o.p.AccountID() == c.p.AccountID() }) {
 			cs = append(cs, c)
 		}
 	}
@@ -1553,19 +1673,19 @@ func (s *Server) drawingAccounts(ctx context.Context, r *http.Request, p provide
 	// fan-out (#905): the next one a refusal hands the request to no less
 	// than the first, so none it may not use draws
 	if keyWho, held := accountHolds(r); held {
-		cs = slices.DeleteFunc(cs, func(c candidate) bool { return !accountAllowed(keyWho, c) })
+		cs = lessThose(cs, func(c *candidate) bool { return !accountAllowed(keyWho, c) })
 		if len(cs) == 0 {
 			return nil, http.StatusForbidden, time.Time{}, keyAccountsError(keyWho, asked)
 		}
 	}
-	if len(cs) == 0 && slices.ContainsFunc(barred, func(c candidate) bool { return c.capped != nil }) {
+	if len(cs) == 0 && someOf(barred, func(c *candidate) bool { return c.capped != nil }) {
 		// every account is held at its usage cap
-		msg, back := cappedError(model, toldTo(withKey(r.Context()), barredOf(barred, q, false, provider.Chat, nil)), time.Now())
+		msg, back := cappedError(model, toldTo(withKey(r.Context()), barredOf(barred, &q, false, provider.Chat, nil)), time.Now())
 		return nil, http.StatusTooManyRequests, back, msg
 	}
 	if len(cs) == 0 && len(barred) > 0 {
 		// every key or account is set not to serve the model (#474)
-		return nil, http.StatusForbidden, time.Time{}, barredError(asked, barredOf(barred, q, false, provider.Chat, nil))
+		return nil, http.StatusForbidden, time.Time{}, barredError(asked, barredOf(barred, &q, false, provider.Chat, nil))
 	}
 	if len(cs) == 0 {
 		cs = []candidate{{p: p, model: model, rest: p.ID}}
@@ -1589,7 +1709,7 @@ func (s *Server) drawingAccounts(ctx context.Context, r *http.Request, p provide
 // never to rest for a limit (LimitRestOff). An Azure key's 401 after it
 // answered is the key's subscription suspended, rested apart
 // (restSuspendedSide).
-func restDrawer(c candidate, code int, msg string) {
+func restDrawer(c *candidate, code int, msg string) {
 	if c.p.Account == nil || c.p.LimitRestOff || c.model == "" || c.off {
 		return
 	}
@@ -1735,7 +1855,7 @@ func (s *Server) drawAsked(ctx context.Context, p provider.Provider, model strin
 	}
 	via := viaFor(p, model)
 	out, code, err := s.drawOn(ctx, p, model, d, via)
-	if err != nil && via != viaGemini && (((code == 404 || code == 405) && !(isOpenRouter(p) && via == viaImages)) || pointsAway(via, code, err)) {
+	if err != nil && via != viaGemini && (((code == 404 || code == 405) && !((isOpenRouter(p) || p.IsCloudflareAI()) && via == viaImages)) || pointsAway(via, code, err)) {
 		other := viaChat
 		if via == viaChat {
 			other = viaImages
@@ -1975,6 +2095,9 @@ func (s *Server) drawImages(ctx context.Context, p provider.Provider, model stri
 	if drawsMiniMax(p, model) {
 		return s.drawMiniMax(ctx, p, model, d)
 	}
+	if p.IsCloudflareAI() {
+		return s.drawCloudflare(ctx, p, model, d)
+	}
 	base := strings.TrimRight(p.Base(provider.Chat), "/")
 	if base == "" {
 		// a Responses-only relay serves the images API under the same root
@@ -2010,7 +2133,11 @@ func (s *Server) drawImages(ctx context.Context, p provider.Provider, model stri
 		}
 		body, _ = json.Marshal(req)
 	} else if len(d.Images) == 0 {
-		req := map[string]any{"model": sent, "prompt": d.Prompt, "n": d.N}
+		req := map[string]any{}
+		if !senseNovaDrawer(m) { // which has a set of its own (senseNovaFields)
+			maps.Copy(req, d.ownFields(p, sent))
+		}
+		maps.Copy(req, map[string]any{"model": sent, "prompt": d.Prompt, "n": d.N})
 		fields := map[string]string{"size": size, "quality": d.Quality, "background": d.Background, "output_format": d.Format}
 		if drawsCopilot(p) {
 			// Copilot CLI sends model, prompt, size and quality
@@ -2077,6 +2204,9 @@ func (s *Server) drawImages(ctx context.Context, p provider.Provider, model stri
 		if p.IsRemoteMagpie() && d.Tier != "" {
 			mw.WriteField("resolution", d.Tier)
 		}
+		for k, v := range d.ownFields(p, sent) {
+			mw.WriteField(k, formText(v))
+		}
 		field := "image"
 		if len(d.Images) > 1 {
 			field = "image[]"
@@ -2092,14 +2222,11 @@ func (s *Server) drawImages(ctx context.Context, p provider.Provider, model stri
 		if d.Markup != nil {
 			pics, fields = append(pics, *d.Markup), append(fields, "markup")
 		}
+		pics, err := s.fetchPictures(ctx, pics)
+		if err != nil {
+			return drawn{}, 400, err
+		}
 		for i, pic := range pics {
-			if pic.URL != "" {
-				b, mt, err := s.fetchPicture(ctx, pic.URL)
-				if err != nil {
-					return drawn{}, 400, err
-				}
-				pic = picture{Mime: mt, Data: b}
-			}
 			h := textproto.MIMEHeader{}
 			h.Set("Content-Disposition", fmt.Sprintf(`form-data; name=%q; filename="image%d%s"`, fields[i], i, extOf(pic.Mime)))
 			h.Set("Content-Type", pic.Mime)
@@ -2178,7 +2305,8 @@ func (s *Server) drawOpenRouterImages(ctx context.Context, p provider.Provider, 
 
 // openRouterImagesReq is d as OpenRouter's Image API takes it.
 func openRouterImagesReq(model string, d drawing) map[string]any {
-	req := map[string]any{"model": model, "prompt": d.Prompt, "n": d.N}
+	req := d.fieldsWhere(func(k string) bool { return slices.Contains(openRouterOwn, k) })
+	maps.Copy(req, map[string]any{"model": model, "prompt": d.Prompt, "n": d.N})
 	for k, v := range map[string]string{"quality": d.Quality, "background": d.Background, "output_format": d.Format} {
 		if v != "" {
 			req[k] = v
@@ -2286,11 +2414,7 @@ func readImagesAnswer(p provider.Provider, url string, b []byte, code int) (draw
 			if err != nil {
 				return drawn{}, 502, fmt.Errorf("%s's image isn't base64: %v", p.Name, err)
 			}
-			mime := e.MediaType
-			if mime == "" {
-				mime = http.DetectContentType(data)
-			}
-			out.Images = append(out.Images, picture{Mime: mime, Data: data})
+			out.Images = append(out.Images, pictureTyped(e.MediaType, data))
 		} else if e.URL != "" {
 			out.Images = append(out.Images, picture{URL: e.URL})
 		}
@@ -2316,6 +2440,51 @@ func (s *Server) fetchPicture(ctx context.Context, url string) ([]byte, string, 
 		return nil, "", fmt.Errorf("couldn't use the image at %s: it isn't an image (it reads as %s)", url, mt)
 	}
 	return b, mt, nil
+}
+
+// askedImagesMost is how many images of one request are downloaded by their
+// URL, and askedImagesBytes the most they are together, one named twice
+// counted twice: the caller writes the list, a URL is a few bytes, and all
+// of them are held at once and sent on whole.
+const askedImagesMost = 32
+
+var askedImagesBytes = 256 << 20
+
+// fetchPictures is pics with each one known by its URL downloaded
+// (fetchPicture), a URL named twice downloaded once.
+func (s *Server) fetchPictures(ctx context.Context, pics []picture) ([]picture, error) {
+	n := 0
+	for _, pic := range pics {
+		if pic.URL != "" {
+			n++
+		}
+	}
+	if n > askedImagesMost {
+		return nil, fmt.Errorf("the request names %d images by URL: at most %d are downloaded for one", n, askedImagesMost)
+	}
+	out := slices.Clone(pics)
+	got := map[string]picture{}
+	sum := 0
+	for i := range out {
+		url := out[i].URL
+		if url == "" {
+			continue
+		}
+		pic, ok := got[url]
+		if !ok {
+			b, mt, err := s.fetchPicture(ctx, url)
+			if err != nil {
+				return nil, err
+			}
+			pic = picture{Mime: mt, Data: b}
+			got[url] = pic
+		}
+		if sum += len(pic.Data); sum > askedImagesBytes {
+			return nil, fmt.Errorf("the images the request names by URL are over %s together", mb(askedImagesBytes))
+		}
+		out[i] = pic
+	}
+	return out, nil
 }
 
 // inline says a response_format asks for the image itself.
@@ -2404,6 +2573,33 @@ func FetchImage(ctx context.Context, c *http.Client, url string) ([]byte, string
 		mt = sniffed
 	}
 	return b, mt, nil
+}
+
+// maxAnswerImages is how many images one answer of a vendor has fetched
+// from the URLs in it, and maxAnswerBytes the most they are together: the
+// vendor writes the list, and all of them are held at once to be answered
+// inline. The images APIs draw 10 a call at most, Seedream's sequences 15.
+const maxAnswerImages = 16
+
+var maxAnswerBytes = 256 << 20
+
+// AnswerImages fetches the images one answer names by URL, within
+// maxAnswerImages and maxAnswerBytes. One past them is an error, and is
+// answered as any that can't be fetched is: by its URL, never dropped.
+type AnswerImages struct{ asked, bytes int }
+
+// Fetch is FetchImage for the answer's next image.
+func (a *AnswerImages) Fetch(ctx context.Context, c *http.Client, url string) ([]byte, string, error) {
+	if a.asked >= maxAnswerImages {
+		return nil, "", fmt.Errorf("only %d images of one answer are downloaded", maxAnswerImages)
+	}
+	if a.bytes >= maxAnswerBytes {
+		return nil, "", fmt.Errorf("the answer's images before it are %s already", mb(a.bytes))
+	}
+	a.asked++
+	b, mt, err := FetchImage(ctx, c, url)
+	a.bytes += len(b)
+	return b, mt, err
 }
 
 // mb is n bytes as people read it.
@@ -2508,8 +2704,9 @@ func (s *Server) drawChat(ctx context.Context, p provider.Provider, model string
 				ImageURL json.RawMessage `json:"image_url"`
 			}
 			json.Unmarshal(msg.Content, &parts)
+			var said growing
 			for _, part := range parts {
-				text += part.Text
+				text = said.add(text, "", part.Text)
 				srcs = append(srcs, imageSources(part.ImageURL)...)
 			}
 		}
@@ -2537,14 +2734,11 @@ func (s *Server) drawChat(ctx context.Context, p provider.Provider, model string
 // images where its OpenAI-compatible one doesn't.
 func (s *Server) drawGemini(ctx context.Context, p provider.Provider, model string, d drawing) (drawn, int, error) {
 	parts := []map[string]any{{"text": drawPrompt(d)}}
-	for _, pic := range d.Images {
-		if pic.URL != "" {
-			b, mt, err := s.fetchPicture(ctx, pic.URL)
-			if err != nil {
-				return drawn{}, 400, err
-			}
-			pic = picture{Mime: mt, Data: b}
-		}
+	pics, err := s.fetchPictures(ctx, d.Images)
+	if err != nil {
+		return drawn{}, 400, err
+	}
+	for _, pic := range pics {
 		parts = append(parts, map[string]any{"inlineData": map[string]string{"mimeType": pic.Mime, "data": base64.StdEncoding.EncodeToString(pic.Data)}})
 	}
 	cfg := map[string]any{"responseModalities": []string{"TEXT", "IMAGE"}}
@@ -2590,6 +2784,7 @@ func (s *Server) drawGemini(ctx context.Context, p provider.Provider, model stri
 			return drawn{}, 502, fmt.Errorf("%s's answer isn't Gemini's: %v", p.Name, err)
 		}
 		out := drawn{Input: res.Usage.Prompt, Output: res.Usage.Candidates}
+		var said growing
 		for _, c := range res.Candidates {
 			for _, part := range c.Content.Parts {
 				switch {
@@ -2598,9 +2793,9 @@ func (s *Server) drawGemini(ctx context.Context, p provider.Provider, model stri
 					if err != nil {
 						return out, 502, fmt.Errorf("%s's image isn't base64: %v", p.Name, err)
 					}
-					out.Images = append(out.Images, picture{Mime: part.InlineData.MimeType, Data: data})
+					out.Images = append(out.Images, pictureTyped(part.InlineData.MimeType, data))
 				case part.Text != "" && !part.Thought:
-					out.Text += part.Text
+					out.Text = said.add(out.Text, "", part.Text)
 				}
 			}
 		}
@@ -2623,14 +2818,11 @@ func pluginDrawsGemini(p provider.Provider, model string) bool {
 // draws comes back as the pictures of its reply.
 func (s *Server) drawCodeAssist(ctx context.Context, p provider.Provider, model string, d drawing) (drawn, int, error) {
 	parts := []Part{{Kind: Text, Text: drawPrompt(d)}}
-	for _, pic := range d.Images {
-		if pic.URL != "" {
-			b, mt, err := s.fetchPicture(ctx, pic.URL)
-			if err != nil {
-				return drawn{}, 400, err
-			}
-			pic = picture{Mime: mt, Data: b}
-		}
+	pics, err := s.fetchPictures(ctx, d.Images)
+	if err != nil {
+		return drawn{}, 400, err
+	}
+	for _, pic := range pics {
 		parts = append(parts, Part{Kind: Image, MediaType: pic.Mime, Data: base64.StdEncoding.EncodeToString(pic.Data)})
 	}
 	req := &Request{Messages: []Message{{Role: "user", Parts: parts}}, draws: true}
@@ -2650,6 +2842,7 @@ func (s *Server) drawCodeAssist(ctx context.Context, p provider.Provider, model 
 		}
 		var out drawn
 		var failed string
+		var said growing
 		for ev := range events {
 			switch ev.Kind {
 			case KImage:
@@ -2658,9 +2851,9 @@ func (s *Server) drawCodeAssist(ctx context.Context, p provider.Provider, model 
 					failed = fmt.Sprintf("%s's image isn't base64: %v", p.Name, err)
 					continue
 				}
-				out.Images = append(out.Images, picture{Mime: cmp.Or(ev.Name, "image/png"), Data: data})
+				out.Images = append(out.Images, pictureTyped(cmp.Or(ev.Name, "image/png"), data))
 			case KText:
-				out.Text += ev.Text
+				out.Text = said.add(out.Text, "", ev.Text)
 			case KUsage:
 				out.Input += ev.Usage.Input + ev.Usage.CacheRead
 				out.Output += ev.Usage.Output
@@ -2692,6 +2885,11 @@ func (s *Server) eachDrawing(ctx context.Context, n int, ask func(context.Contex
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer func() {
+				if panicked("an image's drawing", recover()) {
+					results[i] = result{code: http.StatusInternalServerError, err: errBroke}
+				}
+			}()
 			branch := ctx
 			var heard heardHeaders
 			if hasSink {

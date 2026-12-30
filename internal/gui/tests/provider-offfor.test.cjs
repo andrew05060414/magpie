@@ -12,6 +12,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { intoSight } = require("./reader.cjs");
 
 const assets = path.resolve(process.env.ASSET_DIR || path.resolve(__dirname, "../assets"));
 const back = new Date(Date.now() + 864e5).toISOString();
@@ -87,7 +88,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
             sw = page.locator(".editor .pswitch").first();
             await sw.waitFor();
           }
-          await sw.hover(); // tries again when a later draw replaces the row (#10674)
+          await intoSight(sw);
           const before = await scrolls(page);
           const n = posts.length;
           await sw.click(pick === 2 ? { modifiers: ["Alt"] } : { button: "right" });

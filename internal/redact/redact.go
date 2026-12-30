@@ -230,6 +230,9 @@ type rule struct {
 	// pattern can match, for a rule with no marker to look for: a run of
 	// 51 base58 letters
 	may func(string) bool
+	// spots, where set, are the only places in a text its matches can be:
+	// the pattern is run on them, not on all of the text (spots.go)
+	spots spotsOf
 }
 
 const (
@@ -291,6 +294,9 @@ var rules = append([]rule{
 	// A client sometimes prints its client secret after the token, with a
 	// colon.
 	{kind: "TOKEN", re: lazyre.New(`ao[ar]A{4}[A-Za-z0-9_-]{40,}(?::[A-Za-z0-9+/=]{20,})?`), markers: []string{"aoaAAAA", "aorAAAA"}, bound: tokenCh},
+	// the management token of a share on usemagpie.ai, as magpie hands it
+	// out (groupshare.Token): whoever has it can change or stop the share
+	{kind: "TOKEN", re: lazyre.New(`mgs_[a-z2-7]{12}_[A-Za-z0-9_-]{20,}`), markers: []string{"mgs_"}, bound: tokenCh},
 	{kind: "API_KEY", re: lazyre.New(`xox[abposr]-[0-9A-Za-z-]{10,}`), markers: []string{"xox"}, bound: tokenCh},
 	{kind: "API_KEY", re: lazyre.New(`(?:sk|rk)_live_[0-9A-Za-z]{20,}`), markers: []string{"_live_"}, bound: tokenCh},
 	{kind: "API_KEY", re: lazyre.New(`(?:AKIA|ASIA)[0-9A-Z]{16}`), markers: []string{"AKIA", "ASIA"}, bound: alnum},
@@ -321,10 +327,10 @@ var rules = append([]rule{
 	// at the last @ before the host, as net/url and redis-cli read it:
 	// redis://:root@agent2026@123@11.22.33.44:6379 went with only root
 	// masked and agent2026@123 as written.
-	{kind: "PASSWORD", re: lazyre.New(`[A-Za-z][A-Za-z0-9+.-]*://[^\s:@/?#"'<>]*:([^\s/?#"'<>]{3,})@`), markers: []string{"://"}, ok: notVariableLike, at: hiddenInURL},
+	{kind: "PASSWORD", re: lazyre.New(`[A-Za-z][A-Za-z0-9+.-]*://[^\s:@/?#"'<>]*:([^\s/?#"'<>]{3,})@`), markers: []string{"://"}, spots: urlPasswordSpots, ok: notVariableLike, at: hiddenInURL},
 	// password = …, API_KEY: "…", as .env files and configs have them
 	{kind: "SECRET", re: lazyre.New(`(?i)[A-Za-z0-9_.-]*(?:` + secretNames.pattern() + `)[A-Za-z0-9_.-]*` + quote + `[ \t]*[:=][ \t]*` + quote + `(` + secretCh + `{8,})`),
-		markers: secretNames.markers(), may: hasAssign, ok: secretValue, at: fieldAt, field: true},
+		fold: secretFold, spots: fieldSpots(8, secretNamed), ok: secretValue, at: fieldAt, field: true},
 	// an env var's name says what it holds in the upper case: a
 	// SERVICE_X_KEY, a DB_PASS (#2946). The names above have a word for the
 	// secret in them; these only end in one, and only in the upper case is
@@ -332,37 +338,37 @@ var rules = append([]rule{
 	// code's: a sort key, a cache key, a public key (notAPlainKey turns the
 	// upper-case ones of those away too).
 	{kind: "SECRET", re: lazyre.New(`(?:^|[^A-Za-z0-9_.-])[A-Za-z0-9_.-]*_(?:KEY|PASS)` + quote + `[ \t]*[:=][ \t]*` + quote + `(` + secretCh + `{8,})`),
-		markers: fieldNames{{"key", "key"}, {"pass", "pass"}}.markers(), may: hasAssign, ok: secretValue, at: namedSecretAt, field: true},
+		markers: []string{"_KEY", "_PASS"}, spots: fieldSpots(8, envNamed), ok: secretValue, at: namedSecretAt, field: true},
 	// an Authorization or Cookie header's value is a secret whatever it
 	// looks like: an opaque bearer token, a session value (#2946). The
 	// header is written at a line's start, as an HTTP dump has it, or
 	// after curl -v's > (what it sent) and < (what came back); a proxy's
 	// Proxy-Authorization is one too.
 	{kind: "SECRET", re: lazyre.New(`(?im)^[ \t]*(?:[<>][ \t]*)?(?:proxy-)?(?:authorization|cookie)[ \t]*:[ \t]*(\S[^\r\n]{7,})`),
-		markers: headerMarkers, ok: headerValue},
+		fold: headerFold, spots: headerSpots("authorization", "cookie"), ok: headerValue},
 	// the same headers in a command, curl -H 'Cookie: …', or as a quoted
 	// key in a dict or JSON text, {"Cookie": "…"}: the value ends at its
 	// quote
 	{kind: "SECRET", re: lazyre.New(`(?i)(?:(?:^|\s)(?:-H|--header)[ \t]*=?[ \t]*\\?["']|\\?["'])(?:proxy-)?(?:authorization|cookie)(?:\\?["'])?[ \t]*:[ \t]*(?:\[[ \t]*)?(?:\\?["'])?(\S[^\r\n"'\\]{7,})`),
-		markers: headerMarkers, ok: headerValue},
+		fold: headerFold, spots: headerSpots("authorization", "cookie"), ok: headerValue},
 	// a reply's Set-Cookie: the cookie's value, as curl -i and -v print it
 	// and a dict or JSON text of the reply's headers holds it. Its name
 	// and its attributes (Path, Expires, HttpOnly) go as written.
 	{kind: "SECRET", re: lazyre.New(`(?im)^[ \t]*(?:[<>][ \t]*)?set-cookie2?[ \t]*:[ \t]*[^=;\s]+[ \t]*=[ \t]*"?([^;\s"]{8,})`),
-		markers: setCookieMarkers, ok: notVariableLike},
+		fold: setCookieFold, spots: headerSpots("cookie", "cookie2"), ok: notVariableLike},
 	{kind: "SECRET", re: lazyre.New(`(?i)\\?["']set-cookie2?\\?["'][ \t]*:[ \t]*(?:\[[ \t]*)?\\?["'][^=;\s"'\\]+=([^;\s"'\\]{8,})`),
-		markers: setCookieMarkers, ok: notVariableLike},
+		fold: setCookieFold, spots: headerSpots("cookie", "cookie2"), ok: notVariableLike},
 	// a field called key and nothing more, as providers.json has one: "key":
 	// "oc_sk_…" (#195). Only a long value of letters and digits both, since
 	// code calls anything a key: a map's "key": "value", sort_key, keyboard.
 	{kind: "SECRET", re: lazyre.New(`(?i)(?:^|[^A-Za-z0-9_.-])` + quote + `key` + quote + `[ \t]*[:=][ \t]*` + quote + `(` + secretCh + `{16,})`),
-		markers: fieldNames{{"key", "key"}}.markers(), may: hasAssign, ok: secretValue, at: fieldAt, field: true},
+		fold: []string{"key"}, spots: fieldSpots(16, keyNamed), ok: secretValue, at: fieldAt, field: true},
 	// a password after its name in Chinese, Japanese or Korean, as people
 	// write one into a message: 密码：786kih, 密碼是 hunter2, パスワード: … .
 	// Unlike password = in a config, nothing in code is called 密码, so
 	// any value of four or more is taken, digits only too (CyberCaius on
 	// Discord); a sentence's closing stop is no part of it.
-	{kind: "PASSWORD", re: cjkNamed(cjkPasswordNames), fold: lowerAll(cjkPasswordNames), back: 64, ahead: 100, ok: notAVariable, field: true},
+	{kind: "PASSWORD", re: cjkNamed(cjkPasswordNames), fold: lowerAll(cjkPasswordNames), back: 64, ahead: 100, ok: notAVariable, at: passwordAt, field: true},
 	// a key, a secret or a token after its name the same way: 密钥为 …,
 	// 令牌是 …, 金鑰： … . A key of digits only is taken after 为, 是, ：
 	// or = when it has six or more and counts nothing, so 密钥为12231241
@@ -375,11 +381,11 @@ var rules = append([]rule{
 		`[ \t]*(?:[为為是][ \t]*[:：]?|：)[ \t]*(?:\\?["'“「])?(` + secretCh + `{3,}[A-Za-z0-9_\-/+=~!@#%^&*])`),
 		fold: cjkCopulas, back: 24, ahead: 260, near: namedBefore, at: keyAt, field: true},
 
-	{kind: "EMAIL", re: lazyre.New(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`), markers: []string{"@"}, bound: alnum + "_%+-", ok: realEmail, at: emailAt, cat: catPersonal},
-	{kind: "ID_CARD", re: lazyre.New(`[1-9]\d{5}(?:18|19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]`), bound: alnum, may: digitRun(17), ok: chineseID, at: orderIDAt, cat: catPersonal},
-	{kind: "PHONE", re: lazyre.New(`(?:\+?86[- ]?)?1[3-9]\d{9}`), bound: alnum, may: digitRun(11), at: phoneAt, cat: catPersonal},
-	{kind: "BANK_CARD", re: lazyre.New(`[3-6]\d{3}(?:[ -]?\d{4}){2,3}(?:[ -]?\d{1,3})?`), bound: alnum, may: spacedDigits(12), ok: luhn, at: orderIDAt, cat: catPersonal},
-}, append(moreRules, cryptoRules...)...)
+	{kind: "EMAIL", re: lazyre.New(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`), markers: []string{"@"}, spots: emailSpots, bound: alnum + "_%+-", ok: realEmail, at: emailAt, cat: catPersonal},
+	{kind: "ID_CARD", re: lazyre.New(`[1-9]\d{5}(?:18|19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]`), bound: alnum, spots: runsOf(inID, 18, digitRun(17)), ok: chineseID, at: orderIDAt, cat: catPersonal},
+	{kind: "PHONE", re: lazyre.New(`(?:\+?86[- ]?)?1[3-9]\d{9}`), bound: alnum, spots: runsOf(inPhone, 11, digitRun(11)), at: phoneAt, cat: catPersonal},
+	{kind: "BANK_CARD", re: lazyre.New(`[3-6]\d{3}(?:[ -]?\d{4}){2,3}(?:[ -]?\d{1,3})?`), bound: alnum, spots: runsOf(inCard, 12, spacedDigits(12)), ok: luhn, at: orderIDAt, cat: catPersonal},
+}, slices.Concat(moreRules, cryptoRules, hookRules)...)
 
 // The rules below have no word to look for, so each ran its pattern
 // over every text a request has: on a Claude Code turn, 1,307 strings too
@@ -487,22 +493,23 @@ func (f fieldNames) pattern() string {
 	return strings.Join(res, "|")
 }
 
-// markers are each name's marker as a name is written in lower case, in
-// upper case and capitalised: password, PASSWORD, Password, apiKey.
-// headerMarkers are what a header that holds a secret is written with:
-// Authorization, Proxy-Authorization, Cookie, Set-Cookie.
+// What the rules that take a name in any case look for first, in any case too:
+// pASSWORD, as Caps Lock has it, and PAssword name a secret as password does.
 var (
-	headerMarkers    = fieldNames{{"authorization", "authorization"}, {"cookie", "cookie"}}.markers()
-	setCookieMarkers = fieldNames{{"cookie", "cookie"}}.markers()
+	secretFold = secretNames.fold()
+	// a header that holds a secret: Authorization, Proxy-Authorization,
+	// Cookie, Set-Cookie
+	headerFold    = []string{"authorization", "cookie"}
+	setCookieFold = []string{"cookie"}
 )
 
-func (f fieldNames) markers() []string {
+// fold are each name's marker, once each, in lower case, as rule.fold has
+// them.
+func (f fieldNames) fold() []string {
 	var out []string
 	for _, n := range f {
-		for _, m := range []string{n.marker, strings.ToUpper(n.marker), strings.ToUpper(n.marker[:1]) + n.marker[1:]} {
-			if !slices.Contains(out, m) {
-				out = append(out, m)
-			}
+		if !slices.Contains(out, n.marker) {
+			out = append(out, n.marker)
 		}
 	}
 	return out
@@ -568,6 +575,9 @@ func keyValue(v string) bool {
 // time.
 func keyAt(s string, a, b int) bool {
 	v := s[a:b]
+	if namedFile(s, a, b) {
+		return false // 令牌v2.json
+	}
 	if pathValue(v) || versionValue(v) || timestampValue(v) || mathValue(v) || charClassValue(v) {
 		// where a key is kept: 私钥 ~/.ssh/id_ed25519, a release's
 		// version: token 是 0.15.0-rc1, a moment: 令牌是
@@ -750,6 +760,63 @@ func notASlug(v string) bool {
 	return false
 }
 
+// headerCredential says cred, the one word of a header's value (after its
+// scheme's), is a credential: eight characters or more, with a digit or a
+// sign in it. A sentence in Chinese or Japanese has no spaces and so is one
+// word too, and none of its characters is an English letter: a translation
+// file's "authorization": "此任务未获授权或已暂停…" went as {{SECRET_…}}
+// whole (DeepStock, #11458). So where there are characters of such a script,
+// what is asked is whether a credential stands among them: at the start, with
+// a note after it (8f2k…（测试环境）), or a run anywhere that is long enough
+// to be one, or that mixes its letters and digits as only a made-up one does.
+func headerCredential(cred string) bool {
+	notLetter := func(r rune) bool { return !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z') }
+	wide := func(r rune) bool { return r >= utf8.RuneSelf }
+	if strings.IndexFunc(cred, wide) < 0 {
+		// a word alone is prose's: a credential has a digit or a sign in it
+		return len(cred) >= 8 && !headerVariable(cred) && strings.IndexFunc(cred, notLetter) >= 0
+	}
+	// “8f2k…”: a quotation mark is no word of a sentence
+	cred = strings.TrimLeftFunc(cred, func(r rune) bool { return wide(r) && !unicode.IsLetter(r) })
+	if n := strings.IndexFunc(cred, wide); n < 0 || n >= 8 {
+		run, next := cred, rune(0)
+		if n >= 0 {
+			run = cred[:n]
+			next, _ = utf8.DecodeRuneInString(cred[n:])
+		}
+		// OAuth2.0授权已过期 is a sentence that begins with a name
+		if !unicode.IsLetter(next) && !headerVariable(run) && strings.IndexFunc(run, notLetter) >= 0 {
+			return true
+		}
+	}
+	return slices.ContainsFunc(strings.FieldsFunc(cred, wide), func(run string) bool {
+		if len(run) < 8 || !notAVariable(run) || strings.Contains(run, "://") {
+			return false
+		}
+		return len(run) >= 16 && keyValue(run) && strings.ContainsAny(run, digits) || letterDigitTurns(run) >= 3
+	})
+}
+
+// letterDigitTurns is how often v goes from a letter to a digit or back:
+// 8 in 8f2k9xk2m1q7, one or two in a name (OAuth2.0, SHA256withRSA).
+func letterDigitTurns(v string) (n int) {
+	kind := func(c byte) int {
+		switch {
+		case c >= '0' && c <= '9':
+			return 1
+		case c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z':
+			return 2
+		}
+		return 0
+	}
+	for i := 1; i < len(v); i++ {
+		if a, b := kind(v[i-1]), kind(v[i]); a != b && a != 0 && b != 0 {
+			n++
+		}
+	}
+	return n
+}
+
 // headerValue says the rest of an Authorization or Cookie line is a
 // header's value, not prose that begins with the word ("Authorization:
 // the user must sign in first"): a credential, after a scheme word or
@@ -766,20 +833,31 @@ func headerValue(v string) bool {
 	notLetter := func(r rune) bool { return !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z') }
 	f := strings.Fields(v)
 	if len(f) == 1 || len(f) == 2 && strings.IndexFunc(f[0], notLetter) < 0 {
-		// a word alone is prose's: a credential has a digit or a sign in it
-		cred := f[len(f)-1]
-		return len(cred) >= 8 && !headerVariable(cred) && strings.IndexFunc(cred, notLetter) >= 0
+		if headerCredential(f[len(f)-1]) {
+			return true
+		}
+		if len(f) == 2 || strings.IndexFunc(v, func(r rune) bool { return r >= utf8.RuneSelf }) < 0 {
+			return false
+		}
+		// a cookie whose value is in such a script: name=张三
 	}
+	// a pair named in such a script is no cookie's alone, but beside one that
+	// is (sessionid=…; 用户=张三) it takes nothing from it: the line is a
+	// cookie's, with the session in it
+	cookie := false
 	for _, kv := range strings.Split(v, ";") {
 		if kv = strings.TrimSpace(kv); kv == "" {
 			continue
 		}
 		name, _, ok := strings.Cut(kv, "=")
-		if !ok || name == "" || strings.ContainsAny(name, " \t") {
+		if !ok || name == "" || strings.IndexFunc(name, func(r rune) bool { return r <= ' ' }) >= 0 {
 			return false
 		}
+		if strings.IndexFunc(name, func(r rune) bool { return r >= utf8.RuneSelf }) < 0 {
+			cookie = true
+		}
 	}
-	return strings.Contains(v, "=")
+	return cookie
 }
 
 // notAPlainKey turns away the upper-case name before the value at s[:a]
@@ -1094,6 +1172,7 @@ func makeRoom() {
 		delete(values, p)
 		delete(shapes, p)
 		delete(used, p)
+		delete(homes, p)
 	}
 	if len(sources) > 0 {
 		live := make(map[string]struct{}, len(values))
@@ -1413,7 +1492,7 @@ func wholeWord(s string, a, b int) bool {
 	last, _ := utf8.DecodeLastRuneInString(s[a:b])
 	if wordRune(first) && a > 0 {
 		r, n := utf8.DecodeLastRuneInString(s[:a])
-		if wordRune(r) {
+		if wordRune(r) && !afterEscape(s, a) {
 			return false
 		}
 		if unicode.IsDigit(first) && r == '.' {
@@ -1449,6 +1528,25 @@ func Mask(s string, o Options) (string, int) {
 // user name its made-up name, an IP address its public-ip- name), which
 // isn't kept for Restore or as a value seen before (known.go).
 func Preview(s string, o Options) string {
+	out, _ := mask(s, withModel(o, []string{s}), o.previewPut(), false)
+	return out
+}
+
+// PreviewEach is Preview of each of ts, the model asked about them all at
+// once. seen is told of what is found in each.
+func PreviewEach(ts []string, o Options, seen func(i int, h Hit)) []string {
+	o = withModel(o, ts)
+	put := o.previewPut()
+	out := make([]string, len(ts))
+	for i, t := range ts {
+		o.Seen = func(h Hit) { seen(i, h) }
+		out[i], _ = mask(t, o, put, false)
+	}
+	return out
+}
+
+// previewPut names a value as Preview does.
+func (o Options) previewPut() func(kind, v string) string {
 	put := tag
 	if o.Shape {
 		put = func(kind, v string) string {
@@ -1471,8 +1569,7 @@ func Preview(s string, o Options) string {
 		}
 		return tagOrShape(kind, v)
 	}
-	out, _ := mask(s, withModel(o, []string{s}), put, false)
-	return out
+	return put
 }
 
 // mask swaps what o covers in s for what put makes of each value.
@@ -1602,11 +1699,18 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool) 
 	// a document's or a collaboration page's link is an address, not a
 	// secret (doclink.go), after the other finders so that a value known
 	// from elsewhere is no placeholder in a link of it either
-	found = noAnchors(s, noCharClasses(s, noDocLinks(s, noNumbers(s, noIDs(s, found)))))
+	found = notSecrets(s, found)
+	found = quotedSpans(raw, found, o, escaped)
 	if o.sent {
 		noteScores(raw, found) // what is masked for a vendor, not a preview
 	}
 	return apply(raw, found, put, o)
+}
+
+// notSecrets is found without the ids, numbers, links and code that only
+// look like a value.
+func notSecrets(s string, found []span) []span {
+	return noAnchors(s, noCharClasses(s, noDocLinks(s, noNumbers(s, noIDs(s, found)))))
 }
 
 // ruleSpans are what the rules, magpie's and the user's own, find in s,
@@ -1621,7 +1725,8 @@ func ruleSpans(s string, o Options) []span {
 			// the same value, it goes by the name they gave it
 			all = append(customRules(o.Rules), rules...)
 		}
-		lower := ""
+		var words textWords
+		words.read(s)
 		// split are matches a rule took apart into values of their own
 		// (rkato@box17 as a user and a host): what another rule found from
 		// the same place in them, an email, goes
@@ -1630,21 +1735,16 @@ func ruleSpans(s string, o Options) []span {
 			if !o.covers(r.cat) {
 				continue
 			}
-			if len(r.markers) > 0 && !containsAny(s, r.markers) {
+			if len(r.markers) > 0 && !words.any(r.markers) {
 				continue
 			}
 			if r.may != nil && !r.may(s) {
 				continue
 			}
-			if len(r.fold) > 0 {
-				if lower == "" {
-					lower = lowerASCII(s)
-				}
-				if !containsAny(lower, r.fold) {
-					continue
-				}
+			if len(r.fold) > 0 && !words.anyFold(r.fold) {
+				continue
 			}
-			for _, m := range r.matches(s, lower) {
+			for _, m := range r.matches(s, words.lower) {
 				if len(r.groups) > 0 {
 					took := false
 					for g, kind := range r.groups {
@@ -1664,16 +1764,19 @@ func ruleSpans(s string, o Options) []span {
 			}
 		}
 		if o.Secrets {
-			found = append(found, harSpans(s)...)           // har.go
-			found = append(found, markedSpans(s, lower)...) // marked.go
-			found = append(found, boldSpans(s)...)          // boldlabel.go
-			found = append(found, anchoredSpans(s)...)      // yamlanchor.go
-			found = append(found, codeSpans(s)...)          // mdvalue.go
-			found = append(found, codeValueSpans(s)...)     // codevalue.go
-			found = append(found, cellSpans(s)...)          // mdvalue.go
-			found = append(found, apartSpans(s)...)         // apartvalue.go
+			found = append(found, vendorKeySpans(s)...)           // vendorkeys.go
+			found = append(found, harSpans(s)...)                 // har.go
+			found = append(found, markedSpans(s, words.lower)...) // marked.go
+			found = append(found, boldSpans(s)...)                // boldlabel.go
+			found = append(found, anchoredSpans(s)...)            // yamlanchor.go
+			found = append(found, codeSpans(s)...)                // mdvalue.go
+			found = append(found, codeValueSpans(s)...)           // codevalue.go
+			found = append(found, cellSpans(s)...)                // mdvalue.go
+			found = append(found, apartSpans(s)...)               // apartvalue.go
 		}
-		found = append(found, boldPersonal(s, lower, o)...) // boldperson.go
+		if words.anyFold(saidWords()) {
+			found = append(found, boldPersonal(s, words.lowered(), o)...) // boldperson.go
+		}
 		for _, sp := range split {
 			found = slices.DeleteFunc(found, func(f span) bool {
 				return f.kind == "EMAIL" && f.start == sp.start && f.end <= sp.end
@@ -1711,9 +1814,22 @@ func (r rule) value(s string, m []int) (a, b int, ok bool) {
 // text, as it would be had raw been masked with it (known.go). Nothing
 // is told (o.Seen): it isn't masked here.
 func learnLate(raw string, now, kept []span, o Options, escaped bool) {
+	if len(now) == 0 {
+		return
+	}
+	// looked up, not looked for: a table of 100,000 names has that many of
+	// each
+	type place struct {
+		start, end int
+		kind       string
+	}
+	had := make(map[place]bool, len(kept))
+	for _, k := range kept {
+		had[place{k.start, k.end, k.kind}] = true
+	}
 	var late []span
 	for _, f := range now {
-		if !slices.ContainsFunc(kept, func(k span) bool { return k.start == f.start && k.end == f.end && k.kind == f.kind }) {
+		if !had[place{f.start, f.end, f.kind}] {
 			late = append(late, f)
 		}
 	}
@@ -2245,10 +2361,38 @@ func endsInPin(s string) bool {
 // a field's value after its name (field), none whose value is the next
 // field (fieldMatches).
 func (r rule) findAll(s string) [][]int {
+	if r.spots == nil {
+		return r.findIn(s)
+	}
+	var out [][]int
+	for a, b := r.spots(s, 0); a >= 0; a, b = r.spots(s, b) {
+		for _, m := range r.findIn(s[a:b]) {
+			for x := range m {
+				if m[x] >= 0 {
+					m[x] += a
+				}
+			}
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// findIn are the pattern's matches in s, run over all of it.
+func (r rule) findIn(s string) [][]int {
 	if r.field {
 		return fieldMatches(r.re.Regexp(), s)
 	}
 	return r.re.FindAllStringSubmatchIndex(s, -1)
+}
+
+// can says s may have a match of the pattern in it.
+func (r rule) can(s string) bool {
+	if r.spots != nil {
+		a, _ := r.spots(s, 0)
+		return a >= 0
+	}
+	return r.may == nil || r.may(s)
 }
 
 // lowerASCII is s with its ASCII letters in lower case, as long as s, so a
@@ -2435,6 +2579,9 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
 		}
 		b.WriteString(s[last:f.start])
 		h.Placeholder = put(f.kind, v)
+		if o.sent {
+			noteHome(h.Placeholder, homeOf(s, f.start, v))
+		}
 		if f.bare {
 			b.WriteString(`"` + h.Placeholder + `"`)
 		} else {
@@ -2630,7 +2777,13 @@ func Restore(s string, escaped bool) string { return restore(nil, s, escaped, ni
 // remembered (putback.go): a turn the vendor signs goes back with its
 // placeholder there, and nowhere else.
 func restore(g *given, s string, escaped bool, put map[string]int, unresolved *int) string {
-	out, backs := restoreNoting(g, s, escaped, put, unresolved, true)
+	return restoreText(nil, g, s, escaped, put, unresolved)
+}
+
+// restoreText is restore for a piece of a text an answer shows, readied in
+// in (shown.reader).
+func restoreText(in *shown, g *given, s string, escaped bool, put map[string]int, unresolved *int) string {
+	out, backs := restoreIn(in, g, s, escaped, put, unresolved, true)
 	if len(backs) > 0 {
 		t := trail{json: escaped, whole: true}
 		rememberPutBack(t.contexts(out, backs, nil))
@@ -2641,18 +2794,26 @@ func restore(g *given, s string, escaped bool, put map[string]int, unresolved *i
 // restoreNoting is restore, with where in what it gives back each value
 // was put back when note is set.
 func restoreNoting(g *given, s string, escaped bool, put map[string]int, unresolved *int, note bool) (string, []putBack) {
+	return restoreIn(nil, g, s, escaped, put, unresolved, note)
+}
+
+// restoreIn is restoreNoting that leaves each placeholder in the address of
+// a picture as it is (image_address.go). in, when it isn't nil, has read all
+// of what it gives back once it does.
+func restoreIn(in *shown, g *given, s string, escaped bool, put map[string]int, unresolved *int, note bool) (string, []putBack) {
 	mu.RLock()
 	defer mu.RUnlock()
 	if unresolved != nil {
 		*unresolved += unresolvedIn(g, s)
 	}
 	if len(values) == 0 {
+		in.feed(s)
 		return s, nil
 	}
 	var shaped []putBack
 	if note && len(shapes) > 0 {
 		got := map[string]int{}
-		s = restoreShapes(s, got)
+		s = restoreShapesIn(in, s, got)
 		for f, n := range got {
 			if put != nil {
 				put[f] += n
@@ -2660,9 +2821,10 @@ func restoreNoting(g *given, s string, escaped bool, put map[string]int, unresol
 		}
 		shaped = shapeBacks(s, got)
 	} else {
-		s = restoreShapes(s, put)
+		s = restoreShapesIn(in, s, put)
 	}
 	if !mayPlace(s) {
+		in.feed(s)
 		return s, shaped
 	}
 	var backs []putBack
@@ -2675,7 +2837,7 @@ func restoreNoting(g *given, s string, escaped bool, put map[string]int, unresol
 		}
 	}
 	var b strings.Builder
-	last := 0
+	last, fed := 0, 0
 	for _, m := range placeholderBody.FindAllStringIndex(s, -1) {
 		a, z := m[0], m[1]
 		if a >= 2 && s[a-2] == '%' && s[a-1] == '7' && (s[a] == 'B' || s[a] == 'b') && a+1 < z && isLetter(s[a+1]) {
@@ -2692,6 +2854,13 @@ func restoreNoting(g *given, s string, escaped bool, put map[string]int, unresol
 		a, z, enc := braces(s, a, z)
 		if a < last {
 			continue
+		}
+		if in != nil {
+			in.feed(s[fed:max(a, fed)])
+			fed = max(a, fed)
+			if in.hot(p) {
+				continue
+			}
 		}
 		if put != nil {
 			put[p]++
@@ -2714,8 +2883,10 @@ func restoreNoting(g *given, s string, escaped bool, put map[string]int, unresol
 			v = jsonEscape(v)
 		}
 		b.WriteString(v)
-		last = z
+		in.feed(v)
+		last, fed = z, z
 	}
+	in.feed(s[fed:])
 	if last == 0 {
 		return s, shaped
 	}

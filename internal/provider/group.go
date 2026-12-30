@@ -103,7 +103,7 @@ func (g Group) Picked() string {
 }
 
 // routes are the members requests to the group may go to now: a manual
-// group's pick alone, else every one not switched off.
+// group's pick alone, else every one not switched off or excluded.
 func (g Group) routes() []string {
 	if g.Routing == Manual {
 		if p := g.Picked(); p != "" {
@@ -111,16 +111,18 @@ func (g Group) routes() []string {
 		}
 		return nil
 	}
-	return slices.DeleteFunc(slices.Clone(g.Members), g.IsOff)
+	return slices.DeleteFunc(slices.Clone(g.Members), func(id string) bool {
+		return g.IsOff(id) || g.IsExcluded(id)
+	})
 }
 
 // IsOff is whether the group's member id is switched off.
 func (g Group) IsOff(id string) bool { return slices.Contains(g.Off, id) }
 
-// Live is the group as the gateway routes it: a manual group's rules
-// wait (the member picked is all it sends to), though they are kept.
+// Live is the group as the gateway routes it: a manual or dynamic group's
+// hand-authored rules wait, though they are kept if the user switches back.
 func (g Group) Live() Group {
-	if g.Routing == Manual {
+	if g.Routing == Manual || g.Routing == Dynamic {
 		g.Rules = nil
 	}
 	return g
@@ -143,7 +145,7 @@ func (g Group) Within(in Group) Group {
 // pools: a group routed so weighs its members' keys and accounts as one
 // pool, a provider left on the default among them.
 func pools(routing string) bool {
-	return routing != "" && routing != Ordered && routing != Weighted && routing != Manual
+	return routing != "" && routing != Ordered && routing != Weighted && routing != Manual && routing != Dynamic
 }
 
 // PatienceOff, PatienceDefault and PatienceLongest are a group's
@@ -162,7 +164,7 @@ const (
 func (g Group) Waits() time.Duration {
 	n := g.Patience
 	if n == 0 {
-		n = settings.Shared().GroupPatience
+		n = settings.Ref().GroupPatience
 	}
 	switch {
 	case n < 0:
@@ -190,7 +192,7 @@ func (g Group) FirstTokenOr() int {
 	if g.FirstToken != 0 {
 		return g.FirstToken
 	}
-	return settings.Shared().GroupFirstToken
+	return settings.Ref().GroupFirstToken
 }
 
 // Sinks is whether one of the group's accounts or keys rate limited with
@@ -198,7 +200,7 @@ func (g Group) FirstTokenOr() int {
 // NoSink, else the default for every group (settings' GroupSink). Whether
 // its routing can sink at all is the gateway's to say.
 func (g Group) Sinks() bool {
-	return g.Sink || !g.NoSink && settings.Shared().GroupSink
+	return g.Sink || !g.NoSink && settings.Ref().GroupSink
 }
 
 // ContextSmallest is a group's Context when agents are told the window of
@@ -238,6 +240,11 @@ type Group struct {
 	// group follows the catalog: read, it has the models they match now
 	// after those it names (see withMatches).
 	Match []string `json:"match,omitempty"`
+	// Exclude are models ("provider/model") or patterns (glob with *, "re:",
+	// or "free:") kept out of the group's pool — e.g. a Dynamic group
+	// pooling all chat models ("*") with a blocklist. Filtered when Match
+	// expands and when routes() builds candidates.
+	Exclude []string `json:"exclude,omitempty"`
 	// Matched are the members the patterns match now, as Members has them
 	// after its own. Derived each time the group is read, never stored.
 	Matched []string `json:"matched,omitempty"`
@@ -248,9 +255,13 @@ type Group struct {
 	// matched drops out (placedIn). Empty when it is the order the group
 	// has unasked, its own members first, then the matched. Saved, it
 	// places the matched; the named go in Members' order (placedOver).
-	Placed   []string `json:"placed,omitempty"`
-	Routing  string   `json:"routing,omitempty"`  // as Provider.Routing, over all the members' keys and accounts; or Manual
-	Affinity string   `json:"affinity,omitempty"` // as Provider.Affinity
+	Placed  []string `json:"placed,omitempty"`
+	Routing string   `json:"routing,omitempty"` // as Provider.Routing, over all the members' keys and accounts; or Manual / Dynamic
+	// Dynamic holds the objective preset and guardrails when Routing is
+	// Dynamic (group_dynamic.go). Kept while the group routes otherwise,
+	// for when it is dynamic again.
+	Dynamic  *DynamicConfig `json:"dynamic,omitempty"`
+	Affinity string         `json:"affinity,omitempty"` // as Provider.Affinity
 	// NoReroute is, under Stays: Strict, that a conversation whose key or
 	// account is gone (switched off, removed, taken out of the group, or,
 	// for a member that pins one account on another magpie by its own
@@ -318,6 +329,12 @@ type Group struct {
 	// order, with their rules, but sent nothing until switched on again,
 	// so trying a group without one doesn't mean taking it out.
 	Off []string `json:"off,omitempty"`
+	// RuleOnly are the members kept for the group's rules (Yink88564391 on
+	// X, #2101): each takes a request only when a rule that matches it
+	// names the member, and is out of the group for every other, as a
+	// paused one is (RuleOnlyOut). A magpie that doesn't know of it routes
+	// them as any other member. Not looked at while the group is Manual.
+	RuleOnly []string `json:"ruleOnly,omitempty"`
 	// Pick is the member a Manual group sends every request to, as the
 	// user picked it on the group's card; "" is its first. It is kept
 	// while the group routes otherwise, for when it is manual again.
@@ -716,7 +733,8 @@ func cloneGroups(gs []Group) []Group {
 	}
 	out := make([]Group, len(gs))
 	for i, g := range gs {
-		g.Members, g.Match, g.Matched, g.Placed = slices.Clone(g.Members), slices.Clone(g.Match), slices.Clone(g.Matched), slices.Clone(g.Placed)
+		g.Members, g.Match, g.Exclude, g.Matched, g.Placed = slices.Clone(g.Members), slices.Clone(g.Match), slices.Clone(g.Exclude), slices.Clone(g.Matched), slices.Clone(g.Placed)
+		g.RuleOnly = slices.Clone(g.RuleOnly)
 		g.Off, g.Levels, g.Fast, g.Ultra, g.Standard = slices.Clone(g.Off), slices.Clone(g.Levels), slices.Clone(g.Fast), slices.Clone(g.Ultra), slices.Clone(g.Standard)
 		g.Accounts, g.Seen, g.Keys = slices.Clone(g.Accounts), slices.Clone(g.Seen), slices.Clone(g.Keys)
 		g.Former, g.ClassifierMore = slices.Clone(g.Former), slices.Clone(g.ClassifierMore)
@@ -727,6 +745,7 @@ func cloneGroups(gs []Group) []Group {
 			v := *g.IntentSure
 			g.IntentSure = &v
 		}
+		g.Dynamic = g.Dynamic.Clone()
 		if g.Rules != nil {
 			rs := make([]Rule, len(g.Rules))
 			for j, r := range g.Rules {
@@ -839,6 +858,7 @@ func withoutRemoved(g Group, have map[string]bool) Group {
 	}
 	g.Members = kept
 	g.Off = slices.DeleteFunc(slices.Clone(g.Off), gone)
+	g.RuleOnly = slices.DeleteFunc(slices.Clone(g.RuleOnly), gone)
 	g.Fast = slices.DeleteFunc(slices.Clone(g.Fast), gone)
 	g.Ultra = slices.DeleteFunc(slices.Clone(g.Ultra), gone)
 	g.Standard = slices.DeleteFunc(slices.Clone(g.Standard), gone)
@@ -940,9 +960,11 @@ func seenIn(id string, was, own []string, entries []Entry) []string {
 func (g Group) own() Group {
 	g.Members = slices.Clone(g.Members)
 	g.Match = slices.Clone(g.Match)
+	g.Exclude = slices.Clone(g.Exclude)
 	g.Matched = slices.Clone(g.Matched)
 	g.Placed = slices.Clone(g.Placed)
 	g.Off = slices.Clone(g.Off)
+	g.RuleOnly = slices.Clone(g.RuleOnly)
 	g.Levels = slices.Clone(g.Levels)
 	g.Fast = slices.Clone(g.Fast)
 	g.Ultra = slices.Clone(g.Ultra)
@@ -955,6 +977,7 @@ func (g Group) own() Group {
 	g.Caps = maps.Clone(g.Caps)
 	g.GroupEfforts = maps.Clone(g.GroupEfforts)
 	g.EffortMaps = renamedEffortMaps(g.EffortMaps, func(m string) string { return m })
+	g.Dynamic = g.Dynamic.Clone()
 	g.Rules = slices.Clone(g.Rules)
 	for i, r := range g.Rules {
 		g.Rules[i].Agents = slices.Clone(r.Agents)
@@ -1710,7 +1733,7 @@ func Fallbacks(p Provider) []string {
 	if p.alone {
 		return nil
 	}
-	every := settings.Shared().Fallback
+	every := settings.Ref().Fallback
 	if len(every) == 0 {
 		return p.Fallback
 	}
@@ -1740,24 +1763,42 @@ func (p Provider) Alone() Provider {
 func FallbackModels(p Provider) []Member {
 	var out []Member
 	seen := map[string]bool{}
-	add := func(m Member) {
-		if k := m.Provider.ID + "/" + m.Model; !seen[k] {
-			seen[k] = true
-			out = append(out, m)
-		}
-	}
 	for _, id := range Fallbacks(p) {
-		if _, ms, ok := FallbackGroup(id); ok {
-			for _, m := range ms {
-				add(m)
-			}
+		_, ms, ok := FallbackGroup(id)
+		if !ok {
+			out = withRouted(out, seen, id)
 			continue
 		}
-		if fp, fm, ok := ResolveRoute(id); ok {
-			add(Member{ID: id, Path: []string{id}, Provider: fp, Model: fm})
+		for i := range ms {
+			if firstMet(seen, &ms[i].Provider, ms[i].Model) {
+				out = append(out, ms[i:i+1]...)
+			}
 		}
 	}
 	return out
+}
+
+// firstMet notes model of p in seen, and says it wasn't there.
+func firstMet(seen map[string]bool, p *Provider, model string) bool {
+	k := p.ID + "/" + model
+	if seen[k] {
+		return false
+	}
+	seen[k] = true
+	return true
+}
+
+// withRouted is out with the model id reaches (ResolveRoute), unless it is
+// in seen already. Not inlined: a Member is 2 KB, and FallbackModels asks
+// it from the bottom of a request's stack, with fallbacks or none.
+//
+//go:noinline
+func withRouted(out []Member, seen map[string]bool, id string) []Member {
+	p, m, ok := ResolveRoute(id)
+	if !ok || !firstMet(seen, &p, m) {
+		return out
+	}
+	return append(out, Member{ID: id, Path: []string{id}, Provider: p, Model: m})
 }
 
 // GroupsAfter are the routing groups the user built that have id
@@ -2373,18 +2414,22 @@ func Unpicked(id string) (pid string, ok bool) {
 // (#2642); a decision model; and one of another kind than chat (an image,
 // video, embedding, speech or transcription model), whose picks are kept
 // apart from the chat models'.
-func Unticked(id string) (Provider, string, bool) {
+//
+// The provider is the one every request holds, only for reading: it is
+// asked for each request a provider with picks serves, and four copies of it
+// were 14 KB of that request's stack.
+func Unticked(id string) (*Provider, string, bool) {
 	id = ThroughSelf(strings.TrimSuffix(strings.TrimSpace(id), "[1m]"))
 	if id == "" || IsGroupRef(id) {
-		return Provider{}, "", false
+		return nil, "", false
 	}
 	if _, ok := GroupFor(id); ok {
-		return Provider{}, "", false
+		return nil, "", false
 	}
 	entries := providerEntries()
-	p, m, ok := resolveIn(entries, id)
+	p, m, _, ok := resolveInRef(entries, id)
 	if !ok || !p.picking() {
-		return Provider{}, "", false
+		return nil, "", false
 	}
 	find := func(pid, model string) int {
 		for i := range entries {
@@ -2394,19 +2439,19 @@ func Unticked(id string) (Provider, string, bool) {
 		}
 		return -1
 	}
-	if unpicked(find, p, m) {
+	if unpicked(find, *p, m) {
 		// by the id its box has: the vendor's own id of a model listed by
 		// one of the user's had no box, so it was served with that unticked
 		m = listedSpelling(entries, p.ID, p.spelledFor(p.listedFor(m)))
 	}
-	if !unpicked(find, p, m) {
-		return Provider{}, "", false
+	if !unpicked(find, *p, m) {
+		return nil, "", false
 	}
 	if !slices.ContainsFunc(p.Available(), func(l catalog.Model) bool { return strings.EqualFold(l.ID, m) }) {
-		return Provider{}, "", false // no box for it in the editor
+		return nil, "", false // no box for it in the editor
 	}
-	if p.ModelKind(m) != "" || MakesOnly(p, m, nil) != "" {
-		return Provider{}, "", false // picked apart from the chat models
+	if p.ModelKind(m) != "" || MakesOnly(*p, m, nil) != "" {
+		return nil, "", false // picked apart from the chat models
 	}
 	return p, m, true
 }
@@ -2533,6 +2578,15 @@ func buildGroupEntries(entries []Entry) []Entry {
 		// Discord)
 		persistent := false
 		chatgpt := false // a ChatGPT account answers for a member
+		// ruled: some members are kept for the rules (Group.RuleOnly), not
+		// all of them
+		open, keeps := RuleOnlyOut(g, ms, NoRules)
+		ruled := len(open) > 0 && len(keeps) > 0
+		if ruled {
+			// the model asked where the group's id is resolved to one
+			// (Resolve): never one kept for its rules
+			e.Provider, e.Model = &open[0].Provider, open[0].Model
+		}
 		for i, m := range ms {
 			chatgpt = chatgpt || m.Provider.Account != nil && m.Provider.Account.Agent == "codex"
 			if !slices.ContainsFunc(ms[:i], func(o Member) bool { return o.Provider.ID == m.Provider.ID }) {
@@ -2593,7 +2647,13 @@ func buildGroupEntries(entries []Entry) []Entry {
 			// smallestWindow says it for a group following its smallest
 			// (Osal on Discord: an Ultra group of a ChatGPT account's
 			// GPT-6 Astra, set to its 872K on the codex provider, was
-			// handed to Codex as magpie's default 272K, ~258K at 95%)
+			// handed to Codex as magpie's default 272K, ~258K at 95%).
+			// One kept for the group's rules has no say: a conversation
+			// too long for the others goes to it only by a rule, which
+			// ruledEntry looks at
+			if ruled && m.keptForRules(g, NoRules) != nil {
+				ctx = 0
+			}
 			if ctx > e.Context {
 				e.Context, e.WindowSet = ctx, typed
 			} else if ctx > 0 && ctx == e.Context {
@@ -2825,8 +2885,20 @@ func (e Entry) Quiet() bool {
 	return e.Reasonless || !e.Reasoning && len(e.Efforts) == 0 && !levelsUnknown(e)
 }
 
-// NoteLongest is how many characters a group's note keeps.
-const NoteLongest = 200
+// NoteLongest is how many characters a group's note keeps: as many as a
+// share's description, which the note is on the other computers
+// (groupshare.Worded; site/groups.js MAX_DESCRIPTION).
+const NoteLongest = 300
+
+// ReadNote is CleanNote of a note just typed, one too long an error: none
+// is cut with nothing said.
+func ReadNote(s string) (string, error) {
+	n := CleanNote(s)
+	if long := utf8.RuneCountInString(strings.Join(strings.Fields(s), " ")); long > NoteLongest {
+		return n, fmt.Errorf("a note is at most %d characters, this one is %d", NoteLongest, long)
+	}
+	return n, nil
+}
 
 // CleanNote is a group's note as stored: one line, its spaces and line
 // breaks run together, at most NoteLongest characters.
@@ -2989,6 +3061,14 @@ func cleanGroup(g Group, f file, whole bool) (Group, error) {
 	if g.Match, err = CleanPatterns(match); err != nil {
 		return Group{}, err
 	}
+	if g.Exclude, err = CleanExcludes(g.Exclude); err != nil {
+		return Group{}, err
+	}
+	// A Dynamic group needs no models picked up front: default to all chat
+	// models ("*") when neither members nor patterns are named.
+	if g.Routing == Dynamic && len(g.Members) == 0 && len(g.Match) == 0 {
+		g.Match = []string{"*"}
+	}
 	if len(g.Members) == 0 && len(g.Match) == 0 {
 		return Group{}, errors.New("a group needs a model in it, or a pattern its models match")
 	}
@@ -3024,9 +3104,13 @@ func cleanGroup(g Group, f file, whole bool) (Group, error) {
 	// models named go in the order the caller names them, so one added
 	// to a group as read (models+=, the TUI) goes after those named
 	before := g.Placed
-	if len(before) == 0 && !whole {
+	var placedWas []string
+	if !whole {
 		if i := slices.IndexFunc(f.Groups, func(x Group) bool { return x.ID == g.ID }); i >= 0 {
-			before = f.Groups[i].Placed
+			placedWas = f.Groups[i].Placed
+		}
+		if len(before) == 0 {
+			before = placedWas
 		}
 	}
 	key := func(m string) string {
@@ -3036,16 +3120,33 @@ func cleanGroup(g Group, f file, whole bool) (Group, error) {
 		}
 		return cleanMember(entries, id)
 	}
-	if g.Placed = placedOver(g.Members, mapEach(before, key), mapEach(members, key)); g.Placed != nil {
+	away := func(id string) bool {
+		pid, _, _ := strings.Cut(id, "/")
+		return !slices.Contains(g.Members, id) && g.away(entries, id) &&
+			!slices.ContainsFunc(entries, func(e Entry) bool { return strings.HasPrefix(e.ID, pid+"/") })
+	}
+	places := mapEach(before, key)
+	g.Placed = placedOver(g.Members, places, mapEach(members, key))
+	// a pattern's model whose provider isn't here keeps its place (one its
+	// vendor dropped from the list doesn't): the caller's, or the one
+	// stored when the caller sends only the members here (the Routing
+	// page's editor)
+	if !slices.ContainsFunc(places, away) {
+		places = mapEach(placedWas, key)
+	}
+	if g.Placed = placedAway(g.Placed, g.Members, places, away); g.Placed != nil {
 		own = slices.DeleteFunc(slices.Clone(g.Placed), func(m string) bool { return !slices.Contains(own, m) })
 	}
-	var off []string
-	for _, m := range cleanList(g.Off) {
-		if m = cleanMember(entries, m); slices.Contains(g.Members, m) && !slices.Contains(off, m) {
-			off = append(off, m)
+	had := func(list []string) []string {
+		var out []string
+		for _, m := range cleanList(list) {
+			if m = cleanMember(entries, m); g.holds(entries, m) && !slices.Contains(out, m) {
+				out = append(out, m)
+			}
 		}
+		return out
 	}
-	g.Off = off
+	g.Off, g.RuleOnly = had(g.Off), had(g.RuleOnly)
 	if err := cleanWeights(entries, &g); err != nil {
 		return Group{}, err
 	}
@@ -3089,7 +3190,7 @@ func cleanGroup(g Group, f file, whole bool) (Group, error) {
 	if g.Accounts, err = cleanGroupAccounts(g.Accounts, was); err != nil {
 		return Group{}, err
 	}
-	if g.Routing != Manual && len(g.Members) > 0 && len(g.Off) == len(g.Members) {
+	if g.Routing != Manual && len(g.Members) > 0 && !slices.ContainsFunc(g.Members, func(m string) bool { return !slices.Contains(g.Off, m) }) {
 		return Group{}, fmt.Errorf("every model in %s is switched off: switch one on, or it has nothing to send to", g.Name)
 	}
 	for i := range g.Rules {
@@ -3106,6 +3207,9 @@ func cleanGroup(g Group, f file, whole bool) (Group, error) {
 	if !GroupRouting(g.Routing) {
 		g.Routing = ""
 	}
+	if g.Dynamic, err = cleanDynamic(g.Dynamic); err != nil {
+		return Group{}, err
+	}
 	if !slices.Contains(Affinities, g.Affinity) {
 		g.Affinity = ""
 	}
@@ -3115,7 +3219,7 @@ func cleanGroup(g Group, f file, whole bool) (Group, error) {
 	if g.Pick = strings.TrimPrefix(strings.TrimSpace(g.Pick), "magpie/"); g.Pick != "" {
 		g.Pick = cleanMember(entries, g.Pick)
 	}
-	if !slices.Contains(g.Members, g.Pick) {
+	if !g.holds(entries, g.Pick) {
 		g.Pick = "" // taken out of the group: its first, when manual
 	}
 	if g.Routing == Manual && g.Pick == "" && len(g.Members) > 0 {
@@ -3124,10 +3228,16 @@ func cleanGroup(g Group, f file, whole bool) (Group, error) {
 	if g.Review = strings.TrimPrefix(strings.TrimSpace(g.Review), "magpie/"); g.Review != "" {
 		g.Review = cleanMember(entries, g.Review)
 	}
-	if !slices.Contains(g.Members, g.Review) || len(g.Members) < 2 {
+	if !g.holds(entries, g.Review) || len(g.Members) < 2 && len(g.Match) == 0 {
 		g.Review = "" // taken out of the group, or nobody left for it to review
 	}
-	rules, err := cleanRules(g.Rules, g.Members)
+	// a rule may send to a model of its patterns' that is away: requests
+	// pass it over until it is here
+	sends := slices.Clone(g.Members)
+	for _, r := range g.Rules {
+		sends = append(sends, slices.DeleteFunc(r.Uses(), func(u string) bool { return !away(u) })...)
+	}
+	rules, err := cleanRules(g.Rules, sends)
 	if err != nil {
 		return Group{}, err
 	}
@@ -3138,17 +3248,23 @@ func cleanGroup(g Group, f file, whole bool) (Group, error) {
 	g.MapClassifiers(cleanClassifier)
 	g.Effort = strings.ToLower(strings.TrimSpace(g.Effort))
 	intents := slices.ContainsFunc(g.Rules, func(r Rule) bool { return r.Intent != "" })
+	dynamic := g.Routing == Dynamic
 	switch {
 	case g.Effort != "" && g.Effort != EffortAuto:
 		return Group{}, fmt.Errorf("a group's effort is %q or left to the agent, not %q", EffortAuto, g.Effort)
 	case g.ClassifiesWith(GroupPrefix + g.ID):
 		return Group{}, fmt.Errorf("%s can't be its own classifier: asking it would ask it again", g.Name)
+	case dynamic && g.Classifier == "":
+		return Group{}, errors.New("dynamic routing needs the group's classifier: pick a decision model (such as Jev) or a small, fast model")
 	case intents && g.Classifier == "":
 		return Group{}, errors.New("a rule with an intent needs the group's classifier: the model that tells which intent a message is")
 	case g.Effort == EffortAuto && g.Classifier == "":
 		return Group{}, errors.New("effort picked per turn needs the group's classifier: the model that rates how hard a turn is")
-	case !intents && g.Effort == "":
+	case !intents && g.Effort == "" && !dynamic:
 		g.SetClassifiers(nil) // nothing to ask them
+	}
+	if err := classifierCycle(entries, groupsIn(entries), g); err != nil {
+		return Group{}, err
 	}
 	kept := wasClassifiers(f.Groups, g.ID)
 	for _, cl := range g.Classifiers() {
@@ -3361,8 +3477,17 @@ func memberGroupsIn(entries []Entry) map[string][]string {
 
 // DeleteGroup removes a group of the user's; one magpie found is hidden,
 // to come back with ShowGroup. A group another has in it, or classifies
-// with, stays until it is taken out of that one.
+// with, stays until it is taken out of that one, and one a job is on until
+// that has another model (InUse). The agents on it are moved by
+// agent.DeleteGroup, which every surface removes a group with.
 func DeleteGroup(id string) error {
+	if err := groupsInUse([]string{id}); err != nil {
+		return err
+	}
+	return deleteGroup(id)
+}
+
+func deleteGroup(id string) error {
 	f, err := read()
 	if err != nil {
 		return err
@@ -3408,6 +3533,18 @@ func DeleteGroup(id string) error {
 // taken as the one that was shared or imported (#7883).
 var GroupsGone func(ids []string)
 
+// GroupRenamed, when set, is told a group of the user's goes by another id
+// now, once that is stored: renamed here (RenameGroup), or on another
+// computer and taken in by a sync. groupshare sets it, so the link the
+// group is shared at goes with it.
+var GroupRenamed func(from, to string)
+
+func groupRenamed(from, to string) {
+	if f := GroupRenamed; f != nil {
+		f(from, to)
+	}
+}
+
 func groupsGone(ids []string) {
 	if f := GroupsGone; f != nil && len(ids) > 0 {
 		f(ids)
@@ -3416,9 +3553,9 @@ func groupsGone(ids []string) {
 
 // DeleteGroups removes several groups at once, as DeleteGroup does each
 // (lc on Discord: they could only be removed one at a time). It is all or
-// none: refused, before any is removed, when one isn't there or a group
-// left holds one as a member or classifier; one held only by another of
-// them goes after it.
+// none: refused, before any is removed, when one isn't there, a group left
+// holds one as a member or classifier, or a job is on one (InUse);
+// one held only by another of them goes after it.
 func DeleteGroups(ids []string) error {
 	in := map[string]bool{}
 	var left []string
@@ -3448,11 +3585,14 @@ func DeleteGroups(ids []string) error {
 			}
 		}
 	}
+	if err := groupsInUse(left); err != nil {
+		return err
+	}
 	for len(left) > 0 {
 		var next []string
 		var last error
 		for _, id := range left {
-			if err := DeleteGroup(id); err != nil {
+			if err := deleteGroup(id); err != nil {
 				next, last = append(next, id), err
 			}
 		}
@@ -3731,9 +3871,11 @@ func RenameGroup(from, to string) error {
 		if f.Groups[i].Review == old {
 			f.Groups[i].Review = now
 		}
-		for j, m := range f.Groups[i].Off {
-			if m == old {
-				f.Groups[i].Off[j] = now
+		for _, list := range [][]string{f.Groups[i].Off, f.Groups[i].RuleOnly} {
+			for j, m := range list {
+				if m == old {
+					list[j] = now
+				}
 			}
 		}
 		renamed := func(m string) string {
@@ -3761,6 +3903,7 @@ func RenameGroup(from, to string) error {
 	if err := store(f); err != nil {
 		return err
 	}
+	groupRenamed(from, to)
 	// the lists name it as the catalog does: by its listed name, which
 	// stays the group's, or else its new id
 	return renameGroupPicks(from, refs, ListedRef(to, g.ListedAs))

@@ -208,12 +208,17 @@ func usageUnread(rw http.ResponseWriter, err error) bool {
 func usageRoutes(mux *http.ServeMux, w Windows) {
 	mux.HandleFunc("GET /api/usage", coldTurn(func(rw http.ResponseWriter, r *http.Request) {
 		// the days and hours of the reader's zone, which the page names
-		p, zone := periodOf(r.URL.Query().Get("period")), usageapi.ZoneOf(r)
-		if r.URL.Query().Get("via") == "all" {
-			writeJSON(rw, usageStateAll(p, zone))
-			return
+		q := r.URL.Query()
+		page := usageState
+		if q.Get("via") == "all" {
+			page = usageStateAll
 		}
-		writeJSON(rw, usageState(p, zone))
+		out := page(periodOf(q.Get("period")), usageapi.ZoneOf(r))
+		if q.Get("sessions") == "0" {
+			// Only this reply: leave the cached summary and its count alone.
+			out.Sessions = nil
+		}
+		writeJSON(rw, out)
 	}))
 	// the providers a deleted one's calls can be merged into: those there
 	// are now and shown, by name
@@ -293,11 +298,19 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 		q := r.URL.Query()
 		offset, _ := strconv.Atoi(q.Get("offset"))
 		limit, _ := strconv.Atoi(q.Get("limit"))
-		l, err := usageapi.LedgerPageContext(r.Context(), periodOf(q.Get("period")), ledgerFilter(r), offset, limit)
+		remotes := usageapi.ReadRemotes()
+		l, err := usageapi.LedgerPageOf(r.Context(), periodOf(q.Get("period")), ledgerFilter(r), offset, limit, labelPick(q.Get("label")))
 		if usageUnread(rw, err) {
 			return
 		}
-		writeJSON(rw, l)
+		labelRequests(&l)
+		titleRequests(&l)
+		if q.Get("chart") == "0" {
+			// another page of what the reader shows already: its chart and
+			// rankings, most of the reply, are the same and it keeps them
+			l.Series, l.By = nil, nil
+		}
+		writeJSON(rw, usageapi.LedgerHere{Ledger: l, Remotes: remotes})
 	}))
 	// the MCP tool calls magpie saw over a period (24h, 7d, 30d), by server
 	// and tool: the Library's MCP page counts each server's from it, and
@@ -315,7 +328,7 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 	// page's filters keep, read from the same index as the page, coalesced
 	// and kept briefly while the log is actively written (#10229)
 	mux.HandleFunc("GET /api/usage/heatmap", coldTurn(func(rw http.ResponseWriter, r *http.Request) {
-		h, err := usageapi.HeatmapContext(r.Context(), ledgerFilter(r))
+		h, err := usageapi.HeatmapIn(r.Context(), ledgerFilter(r), labelPick(r.URL.Query().Get("label")))
 		if usageUnread(rw, err) {
 			return
 		}
@@ -323,8 +336,15 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 	}))
 	// the year in review (0x0717_ on X): ?year= (this one when none), of
 	// every call the page counts, read on this computer and sent nowhere
+	if !isWeb(w) {
+		mux.HandleFunc("POST /api/usage/recap/video", saveUsageVideo)
+	}
 	mux.HandleFunc("GET /api/usage/recap", coldTurn(func(rw http.ResponseWriter, r *http.Request) {
 		year, _ := strconv.Atoi(r.URL.Query().Get("year"))
+		if r.URL.Query().Get("story") == "1" {
+			serveUsageStory(rw, r, year)
+			return
+		}
 		rc, err := usageapi.RecapOf(r.Context(), year, usageapi.ZoneOf(r))
 		if usageUnread(rw, err) {
 			return
@@ -361,14 +381,14 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 		// reader's day
 		f := ledgerFilter(r)
 		now := usage.Clock().In(f.Zone)
-		rows := usage.LedgerOfAt(p, f, now).Rows
+		rows := usage.NameLevels(usage.RowsOfSessions(usage.LedgerOfAt(p, f, now).Rows, labelPick(q.Get("label"))))
 		if err := usage.NotCounted(len(rows)); err != nil {
 			fail(rw, err) // an empty file says there were none
 			return
 		}
 		rw.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		rw.Header().Set("Content-Disposition", `attachment; filename="`+csvStamp(p, q.Get("day"), now)+`.csv"`)
-		usage.WriteCSV(rw, rows)
+		usage.WriteSheet(rw, rows)
 	})
 	// the rows the ledger shows, all its pages, as a CSV in Downloads
 	mux.HandleFunc("POST /api/usage/requests/export", func(rw http.ResponseWriter, r *http.Request) {
@@ -376,13 +396,13 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 		p := periodOf(q.Get("period"))
 		f := ledgerFilter(r)
 		now := usage.Clock().In(f.Zone)
-		rows := usage.LedgerOfAt(p, f, now).Rows
+		rows := usage.NameLevels(usage.RowsOfSessions(usage.LedgerOfAt(p, f, now).Rows, labelPick(q.Get("label"))))
 		if err := usage.NotCounted(len(rows)); err != nil {
 			fail(rw, err)
 			return
 		}
 		var b bytes.Buffer
-		if err := usage.WriteCSV(&b, rows); err != nil {
+		if err := usage.WriteSheet(&b, rows); err != nil {
 			fail(rw, err)
 			return
 		}
@@ -417,9 +437,14 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 	// &open=1 is the tray panel's Allowances opened: with the background
 	// refresh on (provider.QuotaEvery), what it read last comes back at
 	// once, and no vendor is asked (Axel Burks on Discord).
+	// ?kept=1 is the Usage page with its Refresh every at Off: what was
+	// read last, and nothing is read for it (provider.LeftUnread).
 	mux.HandleFunc("GET /api/usage/quotas", func(rw http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		if q := r.URL.Query(); q.Get("open") != "" && provider.QuotaEvery() > 0 {
+		kept := r.URL.Query().Get("kept") != ""
+		if q := r.URL.Query(); kept {
+			ctx = provider.LeftUnread(ctx)
+		} else if q.Get("open") != "" && provider.QuotaEvery() > 0 {
 			ctx = provider.KeptOnly(ctx)
 		} else if q.Get("asked") != "" {
 			if q.Get("all") != "" {
@@ -431,7 +456,9 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 		}
 		// its cards are looked at now, and it asks again while a read is
 		// under way (X-Magpie-Reading)
-		provider.UsageSeen()
+		if !kept {
+			provider.UsageSeen()
+		}
 		ctx, cancel := context.WithTimeout(provider.InParts(ctx), 12*time.Second)
 		defer cancel()
 		// a WorkBuddy (China) account's card says how its daily check-in
@@ -619,7 +646,9 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 		// and a remote magpie's, for its cards (office/codex)
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		writeJSON(rw, append(hs, provider.RemoteQuotaHistories(ctx, days)...))
+		// asked for on every visit to the Usage page, ~1 MB over 45 days of
+		// a few accounts: only those read since are sent again
+		writeJSONRows(rw, r, "accounts", rowsOf[provider.QuotaHistory](append(hs, provider.RemoteQuotaHistories(ctx, days)...)), struct{}{})
 	})
 	// Historical whole-window estimates come only from this computer's
 	// readings and ledger. Selecting a cycle never asks a vendor.

@@ -22,7 +22,7 @@ function navPagesSave(k, list) {
     else localStorage.removeItem("magpie.nav" + k);
   } catch { /* not kept */ }
   navHides();
-  if (offView(view) !== view) show(offView(view));
+  leaveGone();
   navSubsAt = "";
   navSubs();
   window.renderNavPages();
@@ -81,7 +81,7 @@ function navPagesMenu(anchor) {
       kept && kept.catch((err) => { statusErr(err); if (list.isConnected) { draw(); focus(p.v); } });
     };
     hoverFocus(r);
-    // a plugin's page keeps its place in the Plugins group (pluginpages.js)
+    // a plugin's page keeps its place in the Plugin pages group (pluginpages.js)
     if (!p.plugin) {
       r.dataset.moves = "";
       r.append(el("span", "grip"));

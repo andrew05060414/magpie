@@ -234,15 +234,26 @@ func ScanMarketSkillCtx(ctx context.Context, source, id string) (*skillscan.Repo
 	if err != nil {
 		return nil, err
 	}
-	return scanFetched(filepath.Join(p.root, filepath.FromSlash(p.Candidates[i].Path))), nil
+	path := p.Candidates[i].Path
+	r := scanFetched(filepath.Join(p.root, filepath.FromSlash(path)))
+	showedOne(p.root, path)
+	return r, nil
 }
 
 // scanCandidates is p with each skill it offers checked, for the picks.
 func scanCandidates(p *Probe) *Probe {
 	out := *p
 	out.Candidates = slices.Clone(p.Candidates)
+	room, listed := newScanRoom(), 0
 	for i, c := range out.Candidates {
-		out.Candidates[i].Scan = scanFetched(filepath.Join(p.root, filepath.FromSlash(c.Path)))
+		rep := room.read(func(r *folderRead) *skillscan.Report {
+			r.folder(filepath.Join(p.root, filepath.FromSlash(c.Path)), "")
+			return r.report()
+		})
+		if listed += len(rep.Findings); listed > scanListMost {
+			rep = rep.First(scanListFew)
+		}
+		out.Candidates[i].Scan = rep
 	}
 	return &out
 }
