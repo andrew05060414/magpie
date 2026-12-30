@@ -194,7 +194,7 @@ func sessionManageRoutes(mux *http.ServeMux, w Windows) {
 			// first; More: there are rows after them
 			Total int  `json:"total"`
 			More  bool `json:"more,omitempty"`
-		}{Reads: readsNow(), Agents: []manageAgentJSON{}, Sessions: []managedJSON{}, Terminal: runtime.GOOS == "darwin" && !isWeb(w),
+		}{Reads: readsNow(), Agents: []manageAgentJSON{}, Sessions: []managedJSON{}, Terminal: terminalHere() && !isWeb(w),
 			Trash: trashJSON(looks), TrashDir: tilde(sessions.TrashDir()), Recorded: sessions.HasGatewayConversations()}
 		s := settings.Shared()
 		out.Recording, out.KeepDays, out.KeepMB = s.GatewayConversations, s.GatewayKeepDays, s.GatewayKeepMB
