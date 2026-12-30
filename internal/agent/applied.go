@@ -754,7 +754,9 @@ type Connection struct {
 var Rewired func(id string)
 
 func (a *Agent) rewired(err error) {
-	if err == nil && Rewired != nil {
+	// The preview changes only a copy of the config. Do not ask the library
+	// to resync: its copied registry can still name files outside that copy.
+	if err == nil && !disconnectDryRun.Load() && Rewired != nil {
 		Rewired(a.ID)
 	}
 }
