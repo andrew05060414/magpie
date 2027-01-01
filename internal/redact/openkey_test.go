@@ -49,7 +49,7 @@ func TestPrivateKeyCutShortIsMasked(t *testing.T) {
 	t.Run("after a whole line", func(t *testing.T) {
 		out, n := Mask("$ cat id_ed25519\n"+open+"\n[output truncated]", o)
 		gone(t, out)
-		if want := regexp.MustCompile(`^\$ cat id_ed25519\n\{\{PRIVATE_KEY_[a-z2-7]{8}\}\}\n\[output truncated\]$`); n != 1 || !want.MatchString(out) {
+		if want := regexp.MustCompile(`^\$ cat id_ed25519\n-----BEGIN OPENSSH PRIVATE KEY-----\n\{\{PRIVATE_KEY_[a-z2-7]{8}\}\}\n\[output truncated\]$`); n != 1 || !want.MatchString(out) {
 			t.Fatalf("%d masked: %q", n, out)
 		}
 	})
@@ -74,6 +74,18 @@ func TestPrivateKeyCutShortIsMasked(t *testing.T) {
 		out, _ := MaskJSON(chatWithCall(string(inner)), o)
 		gone(t, argsOf(t, out)[0])
 	})
+	// upstream's cutKeySpans looked at the last BEGIN line only, and the
+	// first key went as written. Forget: a case before this one has made
+	// that key known, and a known one is masked wherever it is
+	t.Run("two, one after the other", func(t *testing.T) {
+		Forget()
+		more := strings.Join(keyLines(8)[4:], "\n")
+		out, n := Mask(open+"\n\n"+keyEdge("BEGIN", "RSA PRIVATE KEY")+"\n"+more+"\n[output truncated]", o)
+		gone(t, out)
+		if n != 2 || strings.Contains(unmarked(out), more) {
+			t.Fatalf("%d masked: %q", n, out)
+		}
+	})
 	t.Run("in what is archived", func(t *testing.T) {
 		gone(t, Scrub(open+"\n[output truncated]"))
 		content, _ := json.Marshal(open + "\n[output truncated]")
@@ -83,7 +95,9 @@ func TestPrivateKeyCutShortIsMasked(t *testing.T) {
 
 // A whole key is one value still, its END line with it, and what only names
 // a key's first line is no key: a sentence, an example of one short line, a
-// public key and a certificate go as written.
+// public key and a certificate go as written. A line is short under 16
+// characters of base64: upstream's keyLinesAfter takes a longer one for a
+// key's, one a page ends with … too.
 func TestPrivateKeyCutShortLeavesTheRest(t *testing.T) {
 	Forget()
 	t.Cleanup(Forget)
@@ -97,7 +111,7 @@ func TestPrivateKeyCutShortLeavesTheRest(t *testing.T) {
 	for _, in := range []string{
 		"the line " + keyEdge("BEGIN", "RSA PRIVATE KEY") + " is how a key's file starts",
 		keyEdge("BEGIN", "OPENSSH PRIVATE KEY") + "\nthen the key's own lines, and its END line after them",
-		keyEdge("BEGIN", "RSA PRIVATE KEY") + "\nMIIEowIBAAKCAQEA3Tz2mr...\n",
+		keyEdge("BEGIN", "RSA PRIVATE KEY") + "\nMIIEowIBAAKC...\n",
 		keyEdge("BEGIN", "PUBLIC KEY") + "\n" + lines + "\n" + keyEdge("END", "PUBLIC KEY"),
 		keyEdge("BEGIN", "CERTIFICATE") + "\n" + lines,
 	} {

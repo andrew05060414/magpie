@@ -126,13 +126,19 @@ func cutKeySpans(s string) (found []span) {
 		return nil
 	}
 	heads, tails := keyBlockHead.FindAllStringIndex(s, -1), keyBlockTail.FindAllStringIndex(s, -1)
-	if n := len(heads); n > 0 {
-		// any but the last ends, for the rule of a whole block, at a later
-		// one's END
-		if h := heads[n-1]; len(tails) == 0 || tails[len(tails)-1][0] < h[1] {
-			if a, b := keyLinesAfter(s, h[1]); b > a {
-				found = append(found, span{a, b, "PRIVATE_KEY", ByRule, 0, false, knownByUnknown, ""})
-			}
+	for i, h := range heads {
+		// each that no END follows before the next one's BEGIN: head -5 of
+		// two files is two cut keys. Where a whole key comes after a cut
+		// one, the rule of a whole block has both, the longer (apply)
+		next := len(s)
+		if i+1 < len(heads) {
+			next = heads[i+1][0]
+		}
+		if slices.ContainsFunc(tails, func(t []int) bool { return h[1] <= t[0] && t[0] < next }) {
+			continue
+		}
+		if a, b := keyLinesAfter(s, h[1]); b > a {
+			found = append(found, span{a, b, "PRIVATE_KEY", ByRule, 0, false, knownByUnknown, ""})
 		}
 	}
 	if len(tails) > 0 && (len(heads) == 0 || heads[0][0] > tails[0][0]) {
