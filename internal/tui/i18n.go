@@ -62,6 +62,13 @@ var zhWords = sync.OnceValue(func() map[string]string {
 		"of note":                 "值得留意",
 		"and %d more":             "另有 %d 条",
 		"filter what it found":    "筛选检查结果",
+
+		"runs again on its own":                  "以后会自动运行",
+		"drops rules or hides things":            "让 Agent 不守规则或瞒着你",
+		"skips approval or edits agent settings": "关掉确认或改动 Agent 设置",
+		"mines cryptocurrency":                   "挖矿",
+		"packages from another source":           "从非官方源装包",
+
 		"the check found nothing here. It goes by local rules, which can miss things":      "没有发现问题。检查只用本机规则，可能有遗漏",
 		"the check is off, so nothing was read. Settings › Privacy in the app turns it on": "安全检查已关闭，没有读取任何内容。可在应用的「设置 › 隐私」里打开",
 
@@ -418,6 +425,7 @@ var zhWords = sync.OnceValue(func() map[string]string {
 		"%d rule%s":       "%d 条规则%s",
 		"found":           "已发现",
 		"%d pattern%s":    "%d 个模式%s",
+		"%d excluded":     "已排除 %d 项",
 		"context %s":      "上下文 %s",
 		"levels %s":       "推理强度 %s",
 		"speed %s":        "速度 %s",
@@ -432,6 +440,7 @@ var zhWords = sync.OnceValue(func() map[string]string {
 		"switched off: skipped until it is on again":               "已关闭：开启前会被跳过",
 		"patterns · every model they match now, after those named": "模式 · 在列出的模型之后，当前匹配到的所有模型",
 		"matches nothing now":                                      "目前没有匹配的模型",
+		"excluded · models and patterns kept out of this group":    "已排除 · 不加入此组的模型和匹配模式",
 		"rules · as a turn begins, the first that matches sends it to its model first; a pause leaves its model out while it holds": "规则 · 每轮开始时，第一条匹配的规则先把请求发给它的模型；暂停规则在生效期间排除它的模型",
 		"none · n adds one":               "无 · n 添加",
 		"pause":                           "暂停",
